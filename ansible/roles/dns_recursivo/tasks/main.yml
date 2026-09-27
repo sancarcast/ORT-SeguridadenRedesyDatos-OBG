@@ -1,0 +1,109 @@
+---
+# ====================
+#  Rol dns_recursivo
+# ====================
+
+- name: Instalar Unbound
+  ansible.builtin.package:
+    name:
+      - unbound
+      - dnsutils
+    state: present
+    update_cache: "{{ true if ansible_os_family == 'Debian' else omit }}"
+  tags: [dns, paquetes]
+
+#  Ancla de confianza DNSSEC
+- name: Comprobar si existe el ancla de confianza
+  ansible.builtin.stat:
+    path: /var/lib/unbound/root.key
+  register: dns_ancla
+  when: dns_validar_dnssec
+  tags: [dns]
+
+- name: Obtener el ancla de confianza de la zona raiz
+  ansible.builtin.command:
+    cmd: unbound-anchor -a /var/lib/unbound/root.key
+  register: dns_anchor_cmd
+  failed_when: dns_anchor_cmd.rc not in [0, 1]
+  changed_when: dns_anchor_cmd.rc == 1
+  when:
+    - dns_validar_dnssec
+    - not dns_ancla.stat.exists | default(false)
+  tags: [dns]
+
+- name: Asegurar la propiedad del ancla
+  ansible.builtin.file:
+    path: /var/lib/unbound/root.key
+    owner: unbound
+    group: unbound
+    mode: "0644"
+  when: dns_validar_dnssec
+  tags: [dns]
+
+#  Configuracion
+
+- name: Retirar la configuracion de ejemplo de la distribucion
+  ansible.builtin.file:
+    path: /etc/unbound/unbound.conf.d/root-auto-trust-anchor-file.conf
+    state: absent
+  notify: reiniciar unbound
+  tags: [dns]
+
+- name: Desplegar la configuracion de Unbound
+  ansible.builtin.template:
+    src: unbound.conf.j2
+    dest: /etc/unbound/unbound.conf
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+    validate: "unbound-checkconf %s"
+  notify: reiniciar unbound
+  tags: [dns]
+
+- name: Habilitar y arrancar Unbound
+  ansible.builtin.service:
+    name: unbound
+    state: started
+    enabled: true
+  tags: [dns]
+
+- name: Aplicar los cambios pendientes antes de verificar
+  ansible.builtin.meta: flush_handlers
+  tags: [dns]
+
+#  Verificacion
+
+- name: Comprobar que resuelve un nombre publico
+  ansible.builtin.shell:
+    cmd: "dig @127.0.0.1 deb.debian.org | grep -c 'status: NOERROR' || true"
+  register: dns_resolucion
+  changed_when: false
+  check_mode: false
+  tags: [dns, verificacion]
+
+- name: Comprobar que la validacion DNSSEC esta operando
+  ansible.builtin.shell:
+    cmd: "dig @127.0.0.1 +dnssec dnssec-failed.org | grep -c 'SERVFAIL' || true"
+  register: dns_dnssec_malo
+  changed_when: false
+  check_mode: false
+  when: dns_validar_dnssec
+  tags: [dns, verificacion]
+
+- name: Comprobar que una firma valida se acepta
+  ansible.builtin.shell:
+    cmd: "dig @127.0.0.1 +dnssec internetsociety.org | grep -c 'flags:.* ad' || true"
+  register: dns_dnssec_bueno
+  changed_when: false
+  check_mode: false
+  when: dns_validar_dnssec
+  tags: [dns, verificacion]
+
+- name: Informar el estado del resolvedor
+  ansible.builtin.debug:
+    msg:
+      - "Resolucion de un nombre publico: {{ 'correcta' if dns_resolucion.stdout | int > 0 else 'FALLA' }}"
+      - "Firma invalida rechazada: {{ 'si' if dns_dnssec_malo.stdout | default('0') | int > 0 else 'NO - revisar validacion' }}"
+      - "Firma valida aceptada: {{ 'si' if dns_dnssec_bueno.stdout | default('0') | int > 0 else 'NO - revisar validacion' }}"
+  tags: [dns, verificacion]

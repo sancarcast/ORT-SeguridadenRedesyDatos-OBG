@@ -1,0 +1,32 @@
+---
+# =========================
+#  Rol dns_recursivo
+# =========================
+
+# solo ipa01 pueda consultar
+dns_clientes_autorizados:
+  - "10.10.30.11/32"
+
+# solo escucha la interfaz de zona dmz
+dns_direccion_escucha: "10.10.40.12"
+
+# validacion DNSSEC 
+dns_validar_dnssec: true
+
+# ttl en cache
+dns_ttl_maximo: 600
+dns_ttl_minimo: 60
+
+# ttl maximo respuestas negativas
+dns_ttl_maximo_negativo: 300
+
+# privacidad de version del server e identidad
+dns_ocultar_identidad: true
+
+# minimizacion de consulta
+dns_minimizar_consultas: true
+
+# recursos
+dns_hilos: 2
+dns_cache_mensajes: "32m"
+dns_cache_registros: "64m"

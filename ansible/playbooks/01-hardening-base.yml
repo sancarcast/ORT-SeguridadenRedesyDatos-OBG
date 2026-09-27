@@ -26,3 +26,7 @@
 
     - role: password_policy
       tags: [contrasenas]
+
+    - role: dns_recursivo
+      tags: [dns]
+      when: inventory_hostname == 'dns01'

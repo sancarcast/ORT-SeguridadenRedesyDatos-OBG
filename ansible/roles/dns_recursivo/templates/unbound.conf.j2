@@ -1,0 +1,78 @@
+# unbound.conf - gestionado por Ansible (rol dns_recursivo)
+
+server:
+    # identidad y superficie
+    username: "unbound"
+    directory: "/etc/unbound"
+    chroot: ""
+{% if dns_ocultar_identidad %}
+    hide-identity: yes
+    hide-version: yes
+{% endif %}
+
+    # escucha solo en dmz y lo
+    interface: 127.0.0.1
+    interface: {{ dns_direccion_escucha }}
+    port: 53
+
+    # acl
+    access-control: 0.0.0.0/0 refuse
+    access-control: ::0/0 refuse
+    access-control: 127.0.0.0/8 allow
+{% for cliente in dns_clientes_autorizados %}
+    access-control: {{ cliente }} allow
+{% endfor %}
+
+    # validacion dnssec
+{% if dns_validar_dnssec %}
+    auto-trust-anchor-file: "/var/lib/unbound/root.key"
+    val-permissive-mode: no
+    val-clean-additional: yes
+{% endif %}
+
+    # ttl en cache
+    cache-max-ttl: {{ dns_ttl_maximo }}
+    cache-min-ttl: {{ dns_ttl_minimo }}
+    cache-max-negative-ttl: {{ dns_ttl_maximo_negativo }}
+
+    # privacidad
+{% if dns_minimizar_consultas %}
+    qname-minimisation: yes
+    qname-minimisation-strict: no
+{% endif %}
+
+    # hardening
+    harden-glue: yes
+    harden-dnssec-stripped: yes
+    harden-below-nxdomain: yes
+    harden-referral-path: yes
+    harden-algo-downgrade: yes
+
+    # rechazar rfc1918
+    private-address: 10.0.0.0/8
+    private-address: 172.16.0.0/12
+    private-address: 192.168.0.0/16
+    private-address: 169.254.0.0/16
+    private-address: fd00::/8
+    private-address: fe80::/10
+
+    # aleatorizar mayus y minus
+    use-caps-for-id: yes
+
+    # aleatorizar puerto origen
+    rrset-roundrobin: yes
+
+    # No responde consultas con dir de origen no enrutable/reservada
+    do-not-query-localhost: yes
+    unwanted-reply-threshold: 10000000
+
+    # recursos a utilizar
+    num-threads: {{ dns_hilos }}
+    msg-cache-size: {{ dns_cache_mensajes }}
+    rrset-cache-size: {{ dns_cache_registros }}
+
+    # nivele de registro
+    verbosity: 1
+    log-queries: no
+    log-servfail: yes
+    use-syslog: yes

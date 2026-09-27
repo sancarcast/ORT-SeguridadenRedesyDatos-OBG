@@ -1,14 +1,13 @@
 ---
 # DNS recursivo de la dmz
 firewall_reglas_extra:
-  - descripcion: "DNS desde ipa01"
+  - descripcion: "DNS desde ipa01 proto udp"
     protocolo: udp
     puertos: [53]
     origen:
       - "10.10.30.11/32"
 
-firewall_reglas_extra:
-  - descripcion: "DNS desde ipa01"
+  - descripcion: "DNS desde ipa01 proto tcp"
     protocolo: tcp
     puertos: [53]
     origen:

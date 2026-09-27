@@ -1,0 +1,6 @@
+---
+# reinicio ante cambios
+- name: reiniciar unbound
+  ansible.builtin.service:
+    name: unbound
+    state: restarted
