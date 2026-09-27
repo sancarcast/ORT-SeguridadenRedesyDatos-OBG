@@ -15,12 +15,12 @@
     name: "{{ inventory_hostname }}.{{ base_dominio }}"
   tags: [base, identidad]
 
-- name: Asegurar la entrada propia en /etc/hosts
+
+- name: Retirar la entrada de loopback con el FQDN
   ansible.builtin.lineinfile:
     path: /etc/hosts
     regexp: '^127\.0\.1\.1\s'
-    line: "127.0.1.1 {{ inventory_hostname }}.{{ base_dominio }} {{ inventory_hostname }}"
-    state: present
+    state: absent
   tags: [base, identidad]
 
 # Resolucion temporal entre hosts (hasta poner freeipa)
@@ -31,7 +31,8 @@
     marker: "# {mark} MAQUETA CDG (gestionado por Ansible, rol base)"
     block: |
       {% for h in groups['all'] | sort %}
-      {{ hostvars[h].ansible_host | default('') }} {{ h }}.{{ base_dominio }} {{ h }}
+      {{ hostvars[h].ip_zona | default(hostvars[h].ansible_host) }} {{ h }}.{{ base_dominio }} {{ h }}
+      {{ hostvars[h].ansible_host }} {{ h }}.mgmt.{{ base_dominio }}
       {% endfor %}
     state: "{{ 'present' if base_manage_hosts_file else 'absent' }}"
   tags: [base, identidad]
