@@ -5,10 +5,12 @@
 
 # solo ipa01 pueda consultar
 dns_clientes_autorizados:
-  - "10.10.30.11/32"
+  - "10.10.10.11/32"
 
 # solo escucha la interfaz de zona dmz
-dns_direccion_escucha: "10.10.40.12"
+dns_direccion_escucha: 
+  - "10.10.40.12"
+  - "10.10.10.43"
 
 # validacion DNSSEC 
 dns_validar_dnssec: true
