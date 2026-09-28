@@ -81,14 +81,14 @@
 
 # Configuracion de ipa como dns
 
-  - name: Configurar FreeIPA como DNS del cliente
-    ansible.builtin.template:
-      src: resolv.conf.j2
-      dest: /etc/resolv.conf
-      owner: root
-      group: root
-      mode: "0644"
-    tags: [ipa, dns]
+- name: Configurar FreeIPA como DNS del cliente
+  ansible.builtin.template:
+    src: resolv.conf.j2
+    dest: /etc/resolv.conf
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [ipa, dns]
 
 #  verificaciones
 
