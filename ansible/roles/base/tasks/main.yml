@@ -126,7 +126,7 @@
   tags: [base, tiempo, verificacion]
 
 
-- name: Impedir que el cliente DHCP de la interfaz NAT instale ruta por defecto
+- name: Impedir que el cliente DHCP de vagrant instale ruta por defecto y dns
   ansible.builtin.template:
     src: dhclient-sin-ruta.j2
     dest: "{{ base_dhclient_hook }}"
