@@ -26,18 +26,18 @@
 # Resolucion temporal entre hosts (hasta poner freeipa)
 
 - name: Publicar los hosts de la maqueta en /etc/hosts
-ansible.builtin.blockinfile:
-path: /etc/hosts
-marker: "# {mark} MAQUETA CDG (gestionado por Ansible, rol base)"
-block: |
-  {% for h in groups['all'] | sort %}
-  {{ hostvars[h].ansible_host }} {{ h }}.{{ base_dominio }} {{ h }}
-  {% if hostvars[h].ip_zona is defined %}
-  {{ hostvars[h].ip_zona }} {{ h }}.zona.{{ base_dominio }}
-  {% endif %}
-  {% endfor %}
-state: "{{ 'present' if base_manage_hosts_file else 'absent' }}"
-tags: [base, identidad]
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} MAQUETA CDG (gestionado por Ansible, rol base)"
+    block: |
+      {% for h in groups['all'] | sort %}
+      {{ hostvars[h].ansible_host }} {{ h }}.{{ base_dominio }} {{ h }}
+      {% if hostvars[h].ip_zona is defined %}
+      {{ hostvars[h].ip_zona }} {{ h }}.zona.{{ base_dominio }}
+      {% endif %}
+      {% endfor %}
+    state: "{{ 'present' if base_manage_hosts_file else 'absent' }}"
+  tags: [base, identidad]
 
 # -------------------------------------------------------------
 #  Zona horaria
