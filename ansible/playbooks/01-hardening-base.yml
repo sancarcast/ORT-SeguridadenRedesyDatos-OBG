@@ -30,3 +30,14 @@
     - role: dns_recursivo
       tags: [dns]
       when: inventory_hostname == 'dns01'
+
+# Segunda corrida para enrollar a freeipa solo las vms que se precisan
+
+- name: Enrollment contra FreeIPA
+  hosts: ipa_clientes
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: freeipa_client
+      tags: [ipa]

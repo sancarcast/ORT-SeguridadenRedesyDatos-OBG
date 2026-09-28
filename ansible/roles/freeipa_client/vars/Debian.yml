@@ -1,0 +1,4 @@
+---
+# Debian
+ipa_paquetes_cliente:
+  - freeipa-client

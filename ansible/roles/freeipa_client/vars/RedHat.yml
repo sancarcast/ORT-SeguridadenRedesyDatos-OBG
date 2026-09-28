@@ -1,0 +1,4 @@
+---
+# para rhel
+ipa_paquetes_cliente:
+  - ipa-client

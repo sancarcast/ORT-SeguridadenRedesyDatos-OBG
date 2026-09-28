@@ -1,0 +1,20 @@
+---
+# =====================
+#  Rol freeipa_client
+# =====================
+
+ipa_dominio: "lab.cdg.uy"
+ipa_realm: "LAB.CDG.UY"
+ipa_servidor: "ipa01.lab.cdg.uy"
+
+# certificado de host 
+ipa_solicitar_certificado: true
+
+# directorio la primera vez que el user inicia sesion
+ipa_crear_homedir: true
+
+# las pc siguen consultando ntp al router
+ipa_configurar_ntp: false
+
+# credencial de enrollment de uso unico
+ipa_usar_otp: true

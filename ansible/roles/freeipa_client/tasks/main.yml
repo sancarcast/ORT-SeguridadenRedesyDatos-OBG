@@ -1,0 +1,108 @@
+---
+# =====================
+#  Rol freeipa_client 
+# =====================
+
+- name: Cargar variables de la familia de sistema operativo
+  ansible.builtin.include_vars: "{{ ansible_os_family }}.yml"
+  tags: always
+
+
+#  verificar si el cliente ya estaba enrollado
+
+- name: Comprobar si el host ya esta enrolado
+  ansible.builtin.stat:
+    path: /etc/ipa/default.conf
+  register: ipa_ya_enrolado
+  tags: [ipa]
+
+- name: Enrolar el host en el dominio
+  when: not ipa_ya_enrolado.stat.exists
+  tags: [ipa]
+  block:
+
+    - name: Instalar el cliente de FreeIPA
+      ansible.builtin.package:
+        name: "{{ ipa_paquetes_cliente }}"
+        state: present
+        update_cache: "{{ true if ansible_os_family == 'Debian' else omit }}"
+
+    #  contrasena de un solo uso
+
+    - name: Obtener un ticket de administracion en el servidor IPA
+      ansible.builtin.shell:
+        cmd: "echo '{{ hostvars['ipa01'].ipa_admin_password }}' | kinit admin"
+      delegate_to: ipa01
+      run_once: false
+      changed_when: false
+      no_log: true
+
+    - name: Generar la contrasena de un solo uso para este host
+      ansible.builtin.shell:
+        cmd: >-
+          ipa host-add {{ inventory_hostname }}.{{ ipa_dominio }} --random --force
+          || ipa host-mod {{ inventory_hostname }}.{{ ipa_dominio }} --random
+      delegate_to: ipa01
+      register: ipa_otp_salida
+      changed_when: true
+      no_log: true
+
+    - name: Extraer la contrasena de un solo uso
+      ansible.builtin.set_fact:
+        ipa_otp: "{{ ipa_otp_salida.stdout | regex_search('Random password: (\\S+)', '\\1') | first }}"
+      no_log: true
+
+    #  enrollment de cliente
+    
+    - name: Ejecutar el enrolamiento
+      ansible.builtin.shell:
+        cmd: >-
+          umask 0022 &&
+          ipa-client-install
+          --domain={{ ipa_dominio }}
+          --realm={{ ipa_realm }}
+          --server={{ ipa_servidor }}
+          --hostname={{ inventory_hostname }}.{{ ipa_dominio }}
+          --password='{{ ipa_otp }}'
+          {{ '--mkhomedir' if ipa_crear_homedir else '' }}
+          {{ '--request-cert' if ipa_solicitar_certificado else '' }}
+          {{ '' if ipa_configurar_ntp else '--no-ntp' }}
+          --force-join
+          --unattended
+      no_log: true
+      register: ipa_enrolamiento
+
+    - name: Destruir el ticket de administracion del servidor
+      ansible.builtin.command:
+        cmd: kdestroy -A
+      delegate_to: ipa01
+      changed_when: false
+      no_log: true
+
+
+#  verificaciones
+
+- name: Consultar el estado del enrolamiento
+  ansible.builtin.command:
+    cmd: klist -k /etc/krb5.keytab
+  register: ipa_keytab
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  tags: [ipa, verificacion]
+
+- name: Comprobar que se resuelven los usuarios del dominio
+  ansible.builtin.command:
+    cmd: getent passwd admin
+  register: ipa_usuario_dominio
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  tags: [ipa, verificacion]
+
+- name: Informar el estado
+  ansible.builtin.debug:
+    msg:
+      - "Keytab del host: {{ 'presente' if ipa_keytab.rc == 0 else 'FALTA' }}"
+      - "Usuarios del dominio: {{ 'se resuelven' if ipa_usuario_dominio.rc == 0 else 'NO se resuelven' }}"
+  tags: [ipa, verificacion]
