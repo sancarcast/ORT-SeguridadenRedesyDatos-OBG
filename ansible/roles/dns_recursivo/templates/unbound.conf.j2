@@ -12,7 +12,7 @@ server:
 
     # escucha en lo, dmz y gestion
     interface: 127.0.0.1
-{% for ip in dns_direcciones_escucha %}
+{% for ip in dns_direccion_escucha %}
 interface: {{ ip }}
 {% endfor %}
     port: 53
