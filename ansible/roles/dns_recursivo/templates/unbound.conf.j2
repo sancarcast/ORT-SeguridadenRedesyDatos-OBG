@@ -10,9 +10,11 @@ server:
     hide-version: yes
 {% endif %}
 
-    # escucha solo en dmz y lo
+    # escucha en lo, dmz y gestion
     interface: 127.0.0.1
-    interface: {{ dns_direccion_escucha }}
+{% for ip in dns_direcciones_escucha %}
+interface: {{ ip }}
+{% endfor %}
     port: 53
 
     # acl
