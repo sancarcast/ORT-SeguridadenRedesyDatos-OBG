@@ -81,7 +81,14 @@
 
     # Configuracion de ipa como dns
 
-    - name: 
+    - name: Configurar FreeIPA como DNS del cliente
+      ansible.builtin.template:
+        src: resolv.conf.j2
+        dest: /etc/resolv.conf
+        owner: root
+        group: root
+        mode: "0644"
+      tags: [ipa, dns]
 
 #  verificaciones
 
@@ -103,9 +110,19 @@
   check_mode: false
   tags: [ipa, verificacion]
 
+- name: Comprobar la resolucion DNS externa
+  ansible.builtin.command:
+    cmd: getent hosts google.com
+  register: ipa_dns_externo
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  tags: [ipa, dns, verificacion]
+
 - name: Informar el estado
   ansible.builtin.debug:
     msg:
       - "Keytab del host: {{ 'presente' if ipa_keytab.rc == 0 else 'FALTA' }}"
       - "Usuarios del dominio: {{ 'se resuelven' if ipa_usuario_dominio.rc == 0 else 'NO se resuelven' }}"
+      - "DNS externo: {{ 'funciona' if ipa_dns_externo.rc == 0 else 'NO funciona' }}"
   tags: [ipa, verificacion]
