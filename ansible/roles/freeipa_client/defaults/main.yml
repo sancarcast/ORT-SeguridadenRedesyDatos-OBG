@@ -18,3 +18,11 @@ ipa_configurar_ntp: false
 
 # credencial de enrollment de uso unico
 ipa_usar_otp: true
+
+# resolucion dns tras enrollar
+
+ipa_dns_servidor: "10.10.10.11"
+
+# dominio para buscar nombres cortos
+
+ipa_dns_search: "{{ ipa_dominio }}"
