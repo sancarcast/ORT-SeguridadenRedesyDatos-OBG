@@ -3,7 +3,16 @@
 
 case "$interface" in
     {{ base_iface_nat }})
+        # evita agarrar gw por dhcp de vagrant
         new_routers=""
         old_routers=""
+
+        # evita dns por dhcp de vagrant
+        new_domain_name_servers=""
+        old_domain_name_servers=""
+        new_domain_name=""
+        old_domain_name=""
+        new_domain_search=""
+        old_domain_search=""
         ;;
 esac
