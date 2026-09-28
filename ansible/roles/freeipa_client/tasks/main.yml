@@ -79,6 +79,9 @@
       changed_when: false
       no_log: true
 
+    # Configuracion de ipa como dns
+
+    - name: 
 
 #  verificaciones
 

@@ -1,0 +1,5 @@
+# /etc/resolv.conf
+# Gestionado por Ansible mediante el rol freeipa_client
+
+search {{ ipa_dns_search }}
+nameserver {{ ipa_dns_servidor }}
