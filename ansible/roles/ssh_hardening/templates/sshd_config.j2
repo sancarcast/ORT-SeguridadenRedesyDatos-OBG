@@ -56,3 +56,8 @@ Banner /etc/issue.net
 
 # Subsistema SFTP
 Subsystem sftp internal-sftp
+
+# Usuarios del dominio la contrasena se valida por FreeIPA a traves de PAM
+Match Group {{ ssh_grupos_dominio | join(',') }}
+    KbdInteractiveAuthentication yes
+    AuthenticationMethods keyboard-interactive

@@ -3,6 +3,9 @@
 #  Rol freeipa_dominio - datos del dominio
 # ========================================
 
+# bin bash por defecto
+ipa_shell_usuarios: /bin/bash
+
 # --- Usuarios ---
 ipa_usuarios:
   - nombre: adm.infra

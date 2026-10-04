@@ -11,6 +11,7 @@
     name: "{{ item.nombre }}"
     first: "{{ item.nombre_pila }}"
     last: "{{ item.apellido }}"
+    shell: "{{ item.shell | default(ipa_shell_usuarios) }}"
     password: "{{ item.password }}"
     update_password: on_create
     state: present

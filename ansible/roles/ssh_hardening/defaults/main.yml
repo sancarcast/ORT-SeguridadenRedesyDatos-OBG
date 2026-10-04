@@ -18,10 +18,12 @@ ssh_password_authentication: "no"
 ssh_kbd_interactive: "no"
 
 # Grupos autorizados a entrar por SSH
-ssh_allow_groups:
-  - ssh-usuarios
+
+ssh_grupos_dominio:
   - grp-adm-infra
   - grp-op-soc
+
+ssh_allow_groups: "{{ ['ssh-usuarios'] + ssh_grupos_dominio }}"
 
 # --- Endurecimiento criptografico ---
 ssh_kex_algorithms: "curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512"
