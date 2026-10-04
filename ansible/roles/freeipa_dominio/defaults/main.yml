@@ -1,0 +1,82 @@
+---
+# ========================================
+#  Rol freeipa_dominio - datos del dominio
+# ========================================
+
+# --- Usuarios ---
+ipa_usuarios:
+  - nombre: adm.infra
+    nombre_pila: "Admin"
+    apellido: "Infra"
+    password: "{{ ipa_pwd_adm_infra }}"
+  - nombre: op.soc
+    nombre_pila: "Operador"
+    apellido: "SOC"
+    password: "{{ ipa_pwd_op_soc }}"
+
+# --- Grupos de usuarios ---
+ipa_grupos_usuarios:
+  - nombre: grp-adm-infra
+    descripcion: "Administradores de infraestructura"
+    usuarios: [adm.infra]
+  - nombre: grp-op-soc
+    descripcion: "Operadores del SOC"
+    usuarios: [op.soc]
+
+# --- Grupos de hosts ---
+ipa_grupos_hosts:
+  - nombre: hg-soc
+    descripcion: "Hosts de la zona SOC"
+    hosts:
+      - wazuh01.lab.cdg.uy
+      - auto01.lab.cdg.uy
+      - gvm01.lab.cdg.uy
+
+# --- HBAC ---
+ipa_reglas_hbac:
+  - nombre: adm-infra-todos
+    descripcion: "Administradores: SSH y sudo en todos los hosts"
+    grupos: [grp-adm-infra]
+    hosts_todos: true
+    servicios: [sshd]
+    grupos_servicios: [Sudo]
+
+  - nombre: op-soc-hosts-soc
+    descripcion: "Operadores SOC: SSH solo en los hosts SOC"
+    grupos: [grp-op-soc]
+    grupos_hosts: [hg-soc]
+    servicios: [sshd]
+
+# Regla allow_all temporal
+ipa_deshabilitar_allow_all: true
+
+# --- Sudo ---
+ipa_reglas_sudo:
+  - nombre: adm-infra-sudo
+    descripcion: "Administradores: sudo completo, con contrasena"
+    grupos: [grp-adm-infra]
+
+# --- Politica de contrasenas del dominio ---
+ipa_politica_clave:
+  longitud_minima: 15
+  vida_maxima: 365
+  vida_minima: 24
+  historial: 5
+  clases_minimas: 0
+  max_repetidos: 3
+  max_secuencia: 4
+  diccionario: true
+  nombre_usuario: true
+  max_fallos: 5
+  ventana_fallos: 60
+  tiempo_bloqueo: 600
+
+# --- Pruebas de acceso ---
+ipa_pruebas_hbac:
+  - { usuario: adm.infra, host: srv01.lab.cdg.uy, servicio: sshd, esperado: true }
+  - { usuario: adm.infra, host: wazuh01.lab.cdg.uy, servicio: sudo, esperado: true }
+  - { usuario: op.soc, host: wazuh01.lab.cdg.uy, servicio: sshd, esperado: true }
+  - { usuario: op.soc, host: srv01.lab.cdg.uy, servicio: sshd, esperado: false }
+  - { usuario: op.soc, host: wazuh01.lab.cdg.uy, servicio: sudo, esperado: false }
+
+ipa_depuracion: false

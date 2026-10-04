@@ -20,3 +20,12 @@
   roles:
     - role: freeipa_client
       tags: [ipa]
+
+- name: Objetos del dominio (usuarios, grupos, HBAC, sudo, politica)
+  hosts: ipa_servidores
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: freeipa_dominio
+      tags: [ipa-dominio]

@@ -20,6 +20,8 @@ ssh_kbd_interactive: "no"
 # Grupos autorizados a entrar por SSH
 ssh_allow_groups:
   - ssh-usuarios
+  - grp-adm-infra
+  - grp-op-soc
 
 # --- Endurecimiento criptografico ---
 ssh_kex_algorithms: "curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512"
@@ -27,9 +29,9 @@ ssh_ciphers: "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes256-ctr"
 ssh_macs: "hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com"
 
 # --- Parametros de sesion ---
-ssh_client_alive_interval: 300      
-ssh_client_alive_count_max: 2       
-ssh_login_grace_time: 30            
+ssh_client_alive_interval: 300
+ssh_client_alive_count_max: 2
+ssh_login_grace_time: 30
 ssh_max_auth_tries: 3
 ssh_max_sessions: 2
 ssh_log_level: "VERBOSE"

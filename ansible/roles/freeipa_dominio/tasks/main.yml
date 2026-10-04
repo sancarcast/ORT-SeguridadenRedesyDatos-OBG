@@ -1,0 +1,192 @@
+---
+# ==============================
+#  Rol freeipa_dominio - tareas
+# ==============================
+
+#  Usuarios
+
+- name: Crear los usuarios del dominio
+  freeipa.ansible_freeipa.ipauser:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    name: "{{ item.nombre }}"
+    first: "{{ item.nombre_pila }}"
+    last: "{{ item.apellido }}"
+    password: "{{ item.password }}"
+    update_password: on_create
+    state: present
+  loop: "{{ ipa_usuarios }}"
+  loop_control:
+    label: "{{ item.nombre }}"
+  no_log: "{{ not ipa_depuracion }}"
+  tags: [ipa-dominio, ipa-usuarios]
+
+#  Grupos de usuarios
+
+- name: Crear los grupos de usuarios
+  freeipa.ansible_freeipa.ipagroup:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    name: "{{ item.nombre }}"
+    description: "{{ item.descripcion }}"
+    state: present
+  loop: "{{ ipa_grupos_usuarios }}"
+  loop_control:
+    label: "{{ item.nombre }}"
+  tags: [ipa-dominio, ipa-usuarios]
+
+- name: Asignar los usuarios a sus grupos
+  freeipa.ansible_freeipa.ipagroup:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    name: "{{ item.nombre }}"
+    user: "{{ item.usuarios }}"
+    action: member
+    state: present
+  loop: "{{ ipa_grupos_usuarios }}"
+  loop_control:
+    label: "{{ item.nombre }}"
+  tags: [ipa-dominio, ipa-usuarios]
+
+#  Grupos de hosts
+
+- name: Crear los grupos de hosts
+  freeipa.ansible_freeipa.ipahostgroup:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    name: "{{ item.nombre }}"
+    description: "{{ item.descripcion }}"
+    state: present
+  loop: "{{ ipa_grupos_hosts }}"
+  loop_control:
+    label: "{{ item.nombre }}"
+  tags: [ipa-dominio, ipa-acceso]
+
+- name: Asignar los hosts a sus grupos
+  freeipa.ansible_freeipa.ipahostgroup:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    name: "{{ item.nombre }}"
+    host: "{{ item.hosts }}"
+    action: member
+    state: present
+  loop: "{{ ipa_grupos_hosts }}"
+  loop_control:
+    label: "{{ item.nombre }}"
+  tags: [ipa-dominio, ipa-acceso]
+
+#  HBAC
+
+- name: Definir las reglas de acceso (HBAC)
+  freeipa.ansible_freeipa.ipahbacrule:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    name: "{{ item.nombre }}"
+    description: "{{ item.descripcion | default(omit) }}"
+    group: "{{ item.grupos | default(omit) }}"
+    hostgroup: "{{ item.grupos_hosts | default(omit) }}"
+    hostcategory: "{{ 'all' if item.hosts_todos | default(false) else omit }}"
+    hbacsvc: "{{ item.servicios | default(omit) }}"
+    hbacsvcgroup: "{{ item.grupos_servicios | default(omit) }}"
+    state: present
+  loop: "{{ ipa_reglas_hbac }}"
+  loop_control:
+    label: "{{ item.nombre }}"
+  tags: [ipa-dominio, ipa-acceso]
+
+# Deshabilita regla temporal
+
+- name: Deshabilitar la regla allow_all
+  freeipa.ansible_freeipa.ipahbacrule:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    name: allow_all
+    state: disabled
+  when: ipa_deshabilitar_allow_all
+  tags: [ipa-dominio, ipa-acceso]
+
+#  Sudo
+
+- name: Definir las reglas de sudo
+  freeipa.ansible_freeipa.ipasudorule:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    name: "{{ item.nombre }}"
+    description: "{{ item.descripcion | default(omit) }}"
+    group: "{{ item.grupos }}"
+    hostcategory: all
+    cmdcategory: all
+    runasusercategory: all
+    runasgroupcategory: all
+    state: present
+  loop: "{{ ipa_reglas_sudo }}"
+  loop_control:
+    label: "{{ item.nombre }}"
+  tags: [ipa-dominio, ipa-acceso]
+
+#  Politica de contrasenas del dominio
+
+- name: Aplicar la politica de contrasenas del dominio
+  freeipa.ansible_freeipa.ipapwpolicy:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    minlength: "{{ ipa_politica_clave.longitud_minima }}"
+    maxlife: "{{ ipa_politica_clave.vida_maxima }}"
+    minlife: "{{ ipa_politica_clave.vida_minima }}"
+    history: "{{ ipa_politica_clave.historial }}"
+    minclasses: "{{ ipa_politica_clave.clases_minimas }}"
+    maxrepeat: "{{ ipa_politica_clave.max_repetidos }}"
+    maxsequence: "{{ ipa_politica_clave.max_secuencia }}"
+    dictcheck: "{{ ipa_politica_clave.diccionario }}"
+    usercheck: "{{ ipa_politica_clave.nombre_usuario }}"
+    maxfail: "{{ ipa_politica_clave.max_fallos }}"
+    failinterval: "{{ ipa_politica_clave.ventana_fallos }}"
+    lockouttime: "{{ ipa_politica_clave.tiempo_bloqueo }}"
+    state: present
+  tags: [ipa-dominio, ipa-politica]
+
+#  Verificacion
+
+- name: Verificar el acceso
+  tags: [ipa-dominio, verificacion]
+  block:
+
+    # stdin evita pasar la contrasena como argumento
+    - name: Obtener un ticket de administracion
+      ansible.builtin.command:
+        cmd: kinit admin
+        stdin: "{{ ipa_admin_password }}"
+      changed_when: false
+      no_log: true
+
+    - name: Consultar la politica de acceso
+      ansible.builtin.shell:
+        cmd: >-
+          ipa hbactest
+          --user={{ item.usuario }}
+          --host={{ item.host }}
+          --service={{ item.servicio }}
+          | grep 'Access granted'
+      loop: "{{ ipa_pruebas_hbac }}"
+      loop_control:
+        label: "{{ item.usuario }} -> {{ item.host }} ({{ item.servicio }})"
+      register: ipa_dom_hbactest
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Comprobar que cada prueba da el resultado esperado
+      ansible.builtin.assert:
+        that:
+          - ("True" in item.stdout) == item.item.esperado
+        fail_msg: >-
+          {{ item.item.usuario }} -> {{ item.item.host }} ({{ item.item.servicio }}):
+          se esperaba {{ 'permitido' if item.item.esperado else 'denegado' }}
+          y el servidor respondio '{{ item.stdout | default('sin respuesta') }}'.
+          Revisar que allow_all este deshabilitada y que las reglas existan.
+        success_msg: >-
+          {{ item.item.usuario }} -> {{ item.item.host }} ({{ item.item.servicio }}):
+          {{ 'permitido' if item.item.esperado else 'denegado' }}, como corresponde
+      loop: "{{ ipa_dom_hbactest.results }}"
+      loop_control:
+        label: "{{ item.item.usuario }} -> {{ item.item.host }} ({{ item.item.servicio }})"
+
+  always:
+
+    - name: Destruir el ticket de administracion
+      ansible.builtin.command:
+        cmd: kdestroy -A
+      changed_when: false
+      failed_when: false
+      no_log: true
