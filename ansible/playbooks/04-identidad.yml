@@ -1,0 +1,22 @@
+---
+# =============================================================
+#  Playbook 4 - Identidad
+# =============================================================
+
+- name: Servidor de identidad (FreeIPA)
+  hosts: ipa_servidores
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: freeipa_server
+      tags: [ipa-server]
+
+- name: Enrolamiento de clientes
+  hosts: ipa_clientes
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: freeipa_client
+      tags: [ipa]

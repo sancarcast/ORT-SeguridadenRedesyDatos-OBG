@@ -1,0 +1,225 @@
+---
+# ======================
+#  Rol freeipa_server 
+# ======================
+
+- name: Comprobar si el servidor ya esta instalado
+  ansible.builtin.stat:
+    path: /etc/ipa/default.conf
+  register: ipa_srv_instalado
+  tags: [ipa-server]
+
+#  Instalacion
+
+- name: Instalar el servidor FreeIPA
+  when: not ipa_srv_instalado.stat.exists
+  tags: [ipa-server]
+  block:
+
+    - name: Instalar los paquetes
+      ansible.builtin.package:
+        name: "{{ ipa_paquetes_servidor }}"
+        state: present
+
+# Comprobaciones
+
+    - name: Leer el nombre del host
+      ansible.builtin.command:
+        cmd: hostname -f
+      register: ipa_srv_hostname
+      changed_when: false
+
+    - name: Resolver el nombre del servidor
+      ansible.builtin.command:
+        cmd: "getent ahostsv4 {{ ipa_servidor_fqdn }}"
+      register: ipa_srv_resolucion
+      changed_when: false
+      failed_when: false
+
+    - name: Comprobar que el reenviador DNS responde
+      ansible.builtin.wait_for:
+        host: "{{ ipa_reenviador }}"
+        port: 53
+        timeout: 15
+      register: ipa_srv_reenviador
+      ignore_errors: true
+
+    - name: Detener si no se cumplen los prerrequisitos
+      ansible.builtin.assert:
+        that:
+          - ipa_srv_hostname.stdout | trim == ipa_servidor_fqdn
+          - ipa_srv_resolucion.stdout_lines | length > 0
+          - ipa_srv_resolucion.stdout_lines[0].split()[0] == ipa_ip_mgmt
+          - ipa_srv_reenviador is not failed
+        fail_msg: >-
+          No se puede instalar FreeIPA en {{ inventory_hostname }}.
+          Nombre del host: '{{ ipa_srv_hostname.stdout | trim }}'
+          (esperado '{{ ipa_servidor_fqdn }}').
+          El nombre resuelve a: '{{ ipa_srv_resolucion.stdout_lines | default(['nada']) | first }}'
+          (esperado {{ ipa_ip_mgmt }}; si resuelve a loopback o a la direccion
+          de zona, revisar el bloque de /etc/hosts del rol base).
+          Reenviador {{ ipa_reenviador }}:53 {{ 'sin respuesta: aplicar antes el rol dns_recursivo en dns01 y revisar su firewall' if ipa_srv_reenviador is failed else 'ok' }}.
+
+    # umask 0022 porque el instalador rechaza el 027
+
+    - name: Ejecutar la instalacion
+      block:
+
+        - name: Ejecutar ipa-server-install
+          ansible.builtin.shell:
+            cmd: >-
+              umask 0022 &&
+              ipa-server-install
+              --realm={{ ipa_realm }}
+              --domain={{ ipa_dominio }}
+              --hostname={{ ipa_servidor_fqdn }}
+              --ip-address={{ ipa_ip_mgmt }}
+              --ds-password='{{ ipa_dm_password }}'
+              --admin-password='{{ ipa_admin_password }}'
+              --setup-dns
+              --forwarder={{ ipa_reenviador }}
+              --forward-policy={{ ipa_politica_reenvio }}
+              {{ '' if ipa_dnssec_en_ipa else '--no-dnssec-validation' }}
+              --auto-reverse
+              --no-ntp
+              --unattended
+          no_log: true
+          async: 3000
+          poll: 20
+          register: ipa_srv_instalacion
+
+      rescue:
+
+        # no_log
+        - name: Recuperar el detalle del fallo
+          ansible.builtin.shell:
+            cmd: "grep -E 'ERROR|CRITICAL' /var/log/ipaserver-install.log | tail -20"
+          register: ipa_srv_error
+          changed_when: false
+          failed_when: false
+
+        - name: Informar el fallo de la instalacion
+          ansible.builtin.fail:
+            msg:
+              - "La instalacion de FreeIPA fallo en {{ inventory_hostname }}."
+              - "{{ ipa_srv_error.stdout_lines | default(['Sin detalle en el registro']) }}"
+              - "Si la opcion --forward-policy no existe en esta version, quitarla del comando: la configuracion posterior la aplica igual."
+
+    - name: Restringir el respaldo de la CA
+      ansible.builtin.file:
+        path: /root/cacert.p12
+        owner: root
+        group: root
+        mode: "0600"
+      failed_when: false
+
+# Configuracion posterior
+
+- name: Configuracion posterior del servidor
+  tags: [ipa-server, ipa-dns]
+  block:
+
+    # evitar pasar la contrasena como argumento
+    - name: Obtener un ticket de administracion
+      ansible.builtin.command:
+        cmd: kinit admin
+        stdin: "{{ ipa_admin_password }}"
+      changed_when: false
+      no_log: true
+
+    - name: Leer los registros A de interes
+      ansible.builtin.shell:
+        cmd: "ipa dnsrecord-show {{ ipa_dominio }} {{ item }} --raw | awk '/arecord:/ {print $2}'"
+      loop:
+        - "{{ ipa_servidor_corto }}"
+        - ipa-ca
+      register: ipa_srv_registros
+      changed_when: false
+
+    - name: Fijar esos registros en la direccion de gestion
+      ansible.builtin.command:
+        cmd: "ipa dnsrecord-mod {{ ipa_dominio }} {{ item.item }} --a-rec={{ ipa_ip_mgmt }}"
+      loop: "{{ ipa_srv_registros.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      register: ipa_srv_mod_registros
+      when: item.stdout_lines != [ipa_ip_mgmt]
+      changed_when: ipa_srv_mod_registros.rc == 0
+      failed_when:
+        - ipa_srv_mod_registros.rc != 0
+        - "'no modifications' not in (ipa_srv_mod_registros.stderr | lower)"
+
+    - name: Leer la configuracion de reenvio del servidor
+      ansible.builtin.command:
+        cmd: "ipa dnsserver-show {{ ipa_servidor_fqdn }} --raw"
+      register: ipa_srv_dns
+      changed_when: false
+
+    - name: Fijar el reenviador y la politica del servidor
+      ansible.builtin.command:
+        cmd: >-
+          ipa dnsserver-mod {{ ipa_servidor_fqdn }}
+          --forwarder={{ ipa_reenviador }}
+          --forward-policy={{ ipa_politica_reenvio }}
+      register: ipa_srv_mod_dns
+      when: >-
+        ('idnsforwarders: ' ~ ipa_reenviador) not in ipa_srv_dns.stdout or
+        ('idnsforwardpolicy: ' ~ ipa_politica_reenvio) not in ipa_srv_dns.stdout
+      changed_when: ipa_srv_mod_dns.rc == 0
+      failed_when:
+        - ipa_srv_mod_dns.rc != 0
+        - "'no modifications' not in (ipa_srv_mod_dns.stderr | lower)"
+
+  always:
+
+    - name: Destruir el ticket de administracion
+      ansible.builtin.command:
+        cmd: kdestroy -A
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+# Verificacion
+
+- name: Consultar el estado de los servicios
+  ansible.builtin.command:
+    cmd: ipactl status
+  register: ipa_srv_estado
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  tags: [ipa-server, verificacion]
+
+- name: Resolver el nombre interno
+  ansible.builtin.command:
+    cmd: "dig @127.0.0.1 +short {{ ipa_servidor_fqdn }}"
+  register: ipa_srv_interno
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  tags: [ipa-server, verificacion]
+
+# Pruebas
+- name: Resolver un nombre externo a traves de dns01
+  ansible.builtin.command:
+    cmd: "dig @127.0.0.1 +short deb.debian.org"
+  register: ipa_srv_externo
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  tags: [ipa-server, verificacion]
+
+- name: Comprobar el resultado
+  ansible.builtin.assert:
+    that:
+      - "'RUNNING' in ipa_srv_estado.stdout"
+      - "'STOPPED' not in ipa_srv_estado.stdout"
+      - ipa_srv_interno.stdout | trim == ipa_ip_mgmt
+      - ipa_srv_externo.stdout | trim | length > 0
+    fail_msg: >-
+      FreeIPA no quedo operativo en {{ inventory_hostname }}.
+      Servicios: {{ 'ok' if 'STOPPED' not in ipa_srv_estado.stdout else 'hay servicios detenidos' }}.
+      Nombre interno: '{{ ipa_srv_interno.stdout | trim }}' (esperado {{ ipa_ip_mgmt }}).
+      Nombre externo: {{ 'resuelve' if ipa_srv_externo.stdout | trim | length > 0 else 'NO resuelve: revisar dns01 y su firewall' }}.
+    success_msg: "FreeIPA operativo: servicios activos, DNS interno y externo correctos"
+  tags: [ipa-server, verificacion]

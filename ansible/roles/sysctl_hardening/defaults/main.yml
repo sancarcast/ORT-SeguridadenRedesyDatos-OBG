@@ -84,6 +84,11 @@ sysctl_parametros_red:
   # Volcados de memoria identificados por PID
   kernel.core_uses_pid: 1
 
+  # No aceptar anuncios de router IPv6
+  net.ipv6.conf.all.accept_ra: 0
+  net.ipv6.conf.default.accept_ra: 0
+  net.ipv6.conf.eth0.accept_ra: 0
+
 # --- Modulos de nucleo innecesarios ---
 sysctl_modulos_deshabilitados:
   - dccp

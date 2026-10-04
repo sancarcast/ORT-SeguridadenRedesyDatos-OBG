@@ -32,3 +32,6 @@ dns_minimizar_consultas: true
 dns_hilos: 2
 dns_cache_mensajes: "32m"
 dns_cache_registros: "64m"
+
+# no usar ipv6
+dns_usar_ipv6: false
