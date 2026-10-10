@@ -3,8 +3,7 @@
 # --- Puertos ---
 Port {{ ssh_puerto }}
 {% if not ssh_modo_produccion %}
-# Puerto 22 conservado en desarrollo para 'vagrant ssh'. nftables solo
-# lo admite desde la red NAT. En produccion esta linea desaparece.
+# Puerto 22 nftables solo lo admite desde la red NAT y WSL
 Port 22
 {% endif %}
 

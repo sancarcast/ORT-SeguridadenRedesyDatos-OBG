@@ -34,14 +34,12 @@ table inet filter {
         #  Administracion
         # -----------------
 
-        # SSH unicamente desde la red de gestion
-        ip saddr {{ firewall_red_mgmt }} tcp dport { 22, {{ firewall_puerto_ssh }} } accept comment "SSH desde gestion"
-
+        # SSH por puerto 22 unicamente desde WSL
+        ip saddr { {{ firewall_ssh_origenes | join(', ') }} } tcp dport {{ firewall_puerto_ssh }} accept comment "SSH desde gestion"
 {% if firewall_permitir_ssh_nat %}
-        # SSH desde la red NAT de VirtualBox
-        ip saddr {{ firewall_red_nat }} tcp dport 22 accept comment "SSH de rescate por NAT (solo laboratorio)"
-{% endif %}
 
+        ip saddr { {{ firewall_ssh22_origenes | join(', ') }} } tcp dport 22 accept comment "SSH de arranque desde la estacion del administrador"
+{% endif %}
         # ---------------------------------
         #  Servicios propios de este host
         # ---------------------------------

@@ -83,3 +83,23 @@
       reglas activas,
       {{ firewall_reglas_extra | length }} servicios propios declarados
   tags: [firewall, verificacion]
+
+- name: Obtener el origen de la conexion de Ansible
+  ansible.builtin.shell:
+    cmd: 'echo "${SSH_CONNECTION%% *}"'
+  become: false
+  register: firewall_origen_actual
+  changed_when: false
+  check_mode: false
+  tags: [firewall]
+
+- name: Detener si el firewall dejase sin acceso a Ansible
+  ansible.builtin.assert:
+    that:
+      - firewall_origen_actual.stdout | trim in firewall_ssh_origenes
+    fail_msg: >-
+      Ansible se conecta a {{ inventory_hostname }} desde
+      '{{ firewall_origen_actual.stdout | trim }}', que no esta entre los origenes
+      de SSH permitidos ({{ firewall_ssh_origenes | join(', ') }}).
+      Aplicar la regla dejaria al nodo de control sin acceso.
+  tags: [firewall]
