@@ -1,0 +1,34 @@
+---
+# Rol keycloak
+
+# Version de la distribucion
+keycloak_version: "26.8.0"
+
+# Checksum SHA-256 de la distribucion
+keycloak_sha256: ""
+
+keycloak_url: "https://github.com/keycloak/keycloak/releases/download/{{ keycloak_version }}/keycloak-{{ keycloak_version }}.tar.gz"
+
+keycloak_usuario: keycloak
+keycloak_dir: /opt/keycloak
+keycloak_conf_dir: /etc/keycloak
+keycloak_tls_dir: /etc/keycloak/tls
+
+# Nombre publico: es el emisor (issuer) OIDC
+keycloak_hostname: "sso.{{ ipa_dominio }}"
+keycloak_fqdn: "{{ inventory_hostname }}.{{ ipa_dominio }}"
+keycloak_puerto_https: 443
+
+keycloak_db_nombre: keycloak
+keycloak_db_usuario: keycloak
+
+# Debian 12 no trae Java 21 en su repositorio principa
+keycloak_java_paquete: openjdk-21-jre-headless
+keycloak_java_home: /usr/lib/jvm/java-21-openjdk-amd64
+
+# Memoria de la JVM
+keycloak_heap_inicial_pct: 25
+keycloak_heap_maximo_pct: 50
+
+# Administrador temporal del primer arranque
+keycloak_bootstrap_usuario: kcadmin

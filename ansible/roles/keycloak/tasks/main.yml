@@ -1,0 +1,324 @@
+---
+# ==============
+#  Rol keycloak
+# ==============
+
+- name: Comprobar que esta definido el checksum de la distribucion
+  ansible.builtin.assert:
+    that:
+      - keycloak_sha256 | length == 64
+    fail_msg: >-
+      Falta keycloak_sha256 en inventory/host_vars/{{ inventory_hostname }}/keycloak.yml.
+      Calcularlo una vez desde la descarga oficial:
+      curl -fsSL {{ keycloak_url }} | sha256sum
+  tags: [keycloak]
+
+#  Paquetes
+
+# acl: Ansible lo necesita para ejecutar tareas como un usuario sin privilegios
+- name: Instalar PostgreSQL y dependencias
+  ansible.builtin.apt:
+    name:
+      - postgresql
+      - acl
+    state: present
+    update_cache: true
+    lock_timeout: 300
+  tags: [keycloak, paquetes]
+
+- name: Instalar Java 21
+  tags: [keycloak, paquetes]
+  block:
+    - name: Instalar Java 21 desde backports
+      ansible.builtin.apt:
+        name: "{{ keycloak_java_paquete }}"
+        default_release: "{{ ansible_distribution_release }}-backports"
+        state: present
+        update_cache: true
+        lock_timeout: 300
+  rescue:
+    - name: Informar que Java 21 no esta disponible
+      ansible.builtin.fail:
+        msg: >-
+          No se pudo instalar {{ keycloak_java_paquete }} desde
+          {{ ansible_distribution_release }}-backports. Debian 12 solo trae Java 17 en su
+          repositorio principal y Keycloak 26 necesita Java 21. Verificar con
+          'apt-cache policy {{ keycloak_java_paquete }}' y que backports este en
+          /etc/apt/sources.list.
+
+#  Base de datos
+
+- name: Comprobar si existe el rol de base de datos
+  ansible.builtin.command:
+    argv: [psql, -tAc, "SELECT 1 FROM pg_roles WHERE rolname='{{ keycloak_db_usuario }}'"]
+  become_user: postgres
+  register: keycloak_pg_rol
+  changed_when: false
+  tags: [keycloak, db]
+
+- name: Crear el rol de base de datos
+  ansible.builtin.command:
+    argv: [psql, -v, ON_ERROR_STOP=1]
+    stdin: "CREATE ROLE {{ keycloak_db_usuario }} LOGIN PASSWORD '{{ keycloak_db_password }}';"
+  become_user: postgres
+  when: keycloak_pg_rol.stdout | trim != '1'
+  no_log: true
+  tags: [keycloak, db]
+
+- name: Comprobar si existe la base de datos
+  ansible.builtin.command:
+    argv: [psql, -tAc, "SELECT 1 FROM pg_database WHERE datname='{{ keycloak_db_nombre }}'"]
+  become_user: postgres
+  register: keycloak_pg_base
+  changed_when: false
+  tags: [keycloak, db]
+
+- name: Crear la base de datos
+  ansible.builtin.command:
+    argv: [createdb, -O, "{{ keycloak_db_usuario }}", "{{ keycloak_db_nombre }}"]
+  become_user: postgres
+  when: keycloak_pg_base.stdout | trim != '1'
+  tags: [keycloak, db]
+
+#  Usuario y directorios
+- name: Crear el grupo del servicio
+  ansible.builtin.group:
+    name: "{{ keycloak_usuario }}"
+    system: true
+  tags: [keycloak]
+
+- name: Crear el usuario del servicio
+  ansible.builtin.user:
+    name: "{{ keycloak_usuario }}"
+    group: "{{ keycloak_usuario }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ keycloak_dir }}"
+    create_home: false
+  tags: [keycloak]
+
+- name: Crear los directorios
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ keycloak_usuario }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ keycloak_dir }}", owner: "{{ keycloak_usuario }}", mode: "0755" }
+    - { path: "{{ keycloak_conf_dir }}", owner: root, mode: "0750" }
+    - { path: "{{ keycloak_tls_dir }}", owner: root, mode: "0750" }
+  tags: [keycloak]
+
+#  Distribucion
+
+- name: Descargar la distribucion
+  ansible.builtin.get_url:
+    url: "{{ keycloak_url }}"
+    dest: "/var/tmp/keycloak-{{ keycloak_version }}.tar.gz"
+    checksum: "sha256:{{ keycloak_sha256 }}"
+    mode: "0644"
+    timeout: 120
+  tags: [keycloak, descarga]
+
+- name: Leer la version instalada
+  ansible.builtin.slurp:
+    src: "{{ keycloak_dir }}/.version-ansible"
+  register: keycloak_instalada
+  failed_when: false
+  tags: [keycloak, descarga]
+
+- name: Extraer la distribucion
+  ansible.builtin.unarchive:
+    src: "/var/tmp/keycloak-{{ keycloak_version }}.tar.gz"
+    dest: "{{ keycloak_dir }}"
+    remote_src: true
+    owner: "{{ keycloak_usuario }}"
+    group: "{{ keycloak_usuario }}"
+    extra_opts: ["--strip-components=1"]
+  when: >-
+    keycloak_instalada.content is not defined or
+    (keycloak_instalada.content | b64decode | trim) != keycloak_version
+  notify: keycloak configuracion cambiada
+  tags: [keycloak, descarga]
+
+- name: Registrar la version instalada
+  ansible.builtin.copy:
+    content: "{{ keycloak_version }}\n"
+    dest: "{{ keycloak_dir }}/.version-ansible"
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [keycloak, descarga]
+
+#  Servicio HTTP en FreeIPA
+
+- name: Registrar el servicio y el alias en FreeIPA
+  delegate_to: ipa01
+  tags: [keycloak, certificado]
+  block:
+    - name: Obtener un ticket de administracion
+      ansible.builtin.command:
+        cmd: kinit admin
+        stdin: "{{ hostvars['ipa01'].ipa_admin_password }}"
+      changed_when: false
+      no_log: true
+
+    - name: Consultar el servicio HTTP
+      ansible.builtin.command:
+        cmd: "ipa service-show HTTP/{{ keycloak_fqdn }}"
+      register: keycloak_srv
+      changed_when: false
+      failed_when: false
+
+    - name: Crear el servicio HTTP
+      ansible.builtin.command:
+        cmd: "ipa service-add HTTP/{{ keycloak_fqdn }}"
+      when: keycloak_srv.rc != 0
+
+    - name: Consultar si el alias ya esta registrado
+      ansible.builtin.shell:
+        cmd: "ipa service-show HTTP/{{ keycloak_fqdn }} --raw | grep -c 'HTTP/{{ keycloak_hostname }}@' || true"
+      register: keycloak_alias
+      changed_when: false
+
+    - name: Registrar el nombre publico como alias
+      ansible.builtin.command:
+        cmd: "ipa service-add-principal HTTP/{{ keycloak_fqdn }} HTTP/{{ keycloak_hostname }}"
+      when: keycloak_alias.stdout | trim == '0'
+  always:
+    - name: Destruir el ticket de administracion
+      ansible.builtin.command:
+        cmd: kdestroy -A
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+#  Certificado (certmonger, con renovacion automatica)
+
+- name: Instalar el script posterior al certificado
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/keycloak-cert-hook
+    owner: root
+    group: root
+    mode: "0750"
+    content: |
+      #!/bin/sh
+      chown root:{{ keycloak_usuario }} {{ keycloak_tls_dir }}/sso.crt {{ keycloak_tls_dir }}/sso.key
+      chmod 0640 {{ keycloak_tls_dir }}/sso.crt {{ keycloak_tls_dir }}/sso.key
+      systemctl try-restart keycloak.service
+      exit 0
+  tags: [keycloak, certificado]
+
+- name: Consultar si ya hay un pedido de certificado
+  ansible.builtin.command:
+    cmd: "getcert list -f {{ keycloak_tls_dir }}/sso.crt"
+  register: keycloak_getcert
+  changed_when: false
+  failed_when: false
+  tags: [keycloak, certificado]
+
+- name: Pedir el certificado a la CA de FreeIPA
+  ansible.builtin.command:
+    argv:
+      - ipa-getcert
+      - request
+      - -w
+      - -f
+      - "{{ keycloak_tls_dir }}/sso.crt"
+      - -k
+      - "{{ keycloak_tls_dir }}/sso.key"
+      - -K
+      - "HTTP/{{ keycloak_fqdn }}"
+      - -N
+      - "CN={{ keycloak_fqdn }}"
+      - -D
+      - "{{ keycloak_hostname }}"
+      - -D
+      - "{{ keycloak_fqdn }}"
+      - -C
+      - /usr/local/sbin/keycloak-cert-hook
+  when: "'tracked: 0' in keycloak_getcert.stdout"
+  tags: [keycloak, certificado]
+
+- name: Esperar a que exista el certificado
+  ansible.builtin.wait_for:
+    path: "{{ keycloak_tls_dir }}/sso.crt"
+    timeout: 120
+  tags: [keycloak, certificado]
+
+#  Configuracion y servicio
+
+- name: Desplegar la configuracion
+  ansible.builtin.template:
+    src: keycloak.conf.j2
+    dest: "{{ keycloak_dir }}/conf/keycloak.conf"
+    owner: root
+    group: "{{ keycloak_usuario }}"
+    mode: "0640"
+  notify: keycloak configuracion cambiada
+  tags: [keycloak]
+
+- name: Desplegar los secretos del servicio
+  ansible.builtin.template:
+    src: keycloak.env.j2
+    dest: "{{ keycloak_conf_dir }}/keycloak.env"
+    owner: root
+    group: "{{ keycloak_usuario }}"
+    mode: "0640"
+  no_log: true
+  notify: keycloak configuracion cambiada
+  tags: [keycloak]
+
+- name: Desplegar la unidad de systemd
+  ansible.builtin.template:
+    src: keycloak.service.j2
+    dest: /etc/systemd/system/keycloak.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: keycloak configuracion cambiada
+  tags: [keycloak]
+
+- name: Aplicar los cambios pendientes antes de arrancar
+  ansible.builtin.meta: flush_handlers
+  tags: [keycloak]
+
+- name: Habilitar y arrancar Keycloak
+  ansible.builtin.systemd:
+    name: keycloak
+    enabled: true
+    state: started
+    daemon_reload: true
+  tags: [keycloak]
+
+#  Verificacion
+
+- name: Esperar a que Keycloak responda por su nombre publico
+  ansible.builtin.uri:
+    url: "https://{{ keycloak_hostname }}/realms/master/.well-known/openid-configuration"
+    ca_path: /etc/ipa/ca.crt
+    return_content: true
+  register: keycloak_oidc
+  until: keycloak_oidc.status | default(0) == 200
+  retries: 30
+  delay: 10
+  tags: [keycloak, verificacion]
+
+- name: Comprobar el emisor y el certificado
+  ansible.builtin.command:
+    cmd: "openssl x509 -in {{ keycloak_tls_dir }}/sso.crt -noout -ext subjectAltName"
+  register: keycloak_san
+  changed_when: false
+  tags: [keycloak, verificacion]
+
+- name: Verificar el resultado
+  ansible.builtin.assert:
+    that:
+      - keycloak_oidc.json.issuer == 'https://' ~ keycloak_hostname ~ '/realms/master'
+      - keycloak_hostname in keycloak_san.stdout
+    fail_msg: >-
+      Keycloak responde pero el emisor es '{{ keycloak_oidc.json.issuer | default('?') }}'
+      y el certificado cubre: {{ keycloak_san.stdout | default('?') }}.
+    success_msg: "Keycloak operativo en https://{{ keycloak_hostname }}"
+  tags: [keycloak, verificacion]

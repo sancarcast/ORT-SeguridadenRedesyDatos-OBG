@@ -1,0 +1,17 @@
+---
+# Primero la reconstruccion y despues el reinicio
+
+- name: reconstruir keycloak
+  ansible.builtin.command:
+    cmd: "{{ keycloak_dir }}/bin/kc.sh build"
+  become_user: "{{ keycloak_usuario }}"
+  environment:
+    JAVA_HOME: "{{ keycloak_java_home }}"
+  listen: keycloak configuracion cambiada
+
+- name: reiniciar keycloak
+  ansible.builtin.systemd:
+    name: keycloak
+    state: restarted
+    daemon_reload: true
+  listen: keycloak configuracion cambiada

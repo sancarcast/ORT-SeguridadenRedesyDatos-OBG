@@ -1,0 +1,13 @@
+---
+# =============================================================
+#  Keycloak (proveedor OIDC/OAuth2)
+# =============================================================
+
+- name: Keycloak
+  hosts: kc01
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: keycloak
+      tags: [keycloak]

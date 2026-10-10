@@ -161,6 +161,16 @@
   when: hostvars[item].ip_zona is defined
   tags: [ipa-dominio, ipa-dns]
 
+- name: Alias de nombres de servicio (CNAME)
+  freeipa.ansible_freeipa.ipadnsrecord:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    zone_name: "{{ ipa_dominio }}"
+    name: "{{ item.nombre }}"
+    cname_hostname: "{{ item.destino }}.{{ ipa_dominio }}."
+    state: present
+  loop: "{{ ipa_alias_servicios }}"
+  tags: [ipa-dominio, ipa-dns]
+
 #  Verificacion
 
 - name: Verificar el acceso

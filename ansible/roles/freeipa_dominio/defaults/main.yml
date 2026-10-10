@@ -83,3 +83,8 @@ ipa_pruebas_hbac:
   - { usuario: op.soc, host: wazuh01.lab.cdg.uy, servicio: sudo, esperado: false }
 
 ipa_depuracion: false
+
+# Keycloak
+ipa_alias_servicios:
+  - nombre: sso
+    destino: kc01
