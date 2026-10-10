@@ -44,7 +44,7 @@ vms:
 
   - name: kc01
     box: "debian/bookworm64"
-    ram: 2048
+    ram: 4096
     cpus: 2
     zona: app
     ip_mgmt: "10.10.10.12"

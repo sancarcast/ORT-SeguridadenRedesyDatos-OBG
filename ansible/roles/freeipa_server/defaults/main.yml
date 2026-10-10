@@ -3,8 +3,6 @@
 #  Rol freeipa_server
 # ======================
 
-ipa_dominio: "lab.cdg.uy"
-ipa_realm: "LAB.CDG.UY"
 ipa_servidor_fqdn: "ipa01.lab.cdg.uy"
 ipa_servidor_corto: "{{ ipa_servidor_fqdn.split('.')[0] }}"
 

@@ -5,10 +5,12 @@ firewall_reglas_extra:
     protocolo: udp
     puertos: [53]
     origen:
-      - "10.10.10.11/32"
+      - "10.10.10.11/32" # ipa01
+      - "10.10.40.11/32" # nb01
 
   - descripcion: "DNS desde ipa01 proto tcp"
     protocolo: tcp
     puertos: [53]
     origen:
-      - "10.10.10.11/32"
+      - "10.10.10.11/32" # ipa01
+      - "10.10.40.11/32" # nb01
