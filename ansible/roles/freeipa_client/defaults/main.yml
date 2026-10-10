@@ -3,8 +3,6 @@
 #  Rol freeipa_client
 # =====================
 
-ipa_dominio: "lab.cdg.uy"
-ipa_realm: "LAB.CDG.UY"
 ipa_servidor: "ipa01.lab.cdg.uy"
 
 # certificado de host 

@@ -23,18 +23,14 @@
     state: absent
   tags: [base, identidad]
 
-# Resolucion temporal entre hosts (hasta poner freeipa)
-
-- name: Publicar los hosts de la maqueta en /etc/hosts
+# Resolucion minima de arranque
+- name: Publicar la resolucion minima de arranque en /etc/hosts
   ansible.builtin.blockinfile:
     path: /etc/hosts
     marker: "# {mark} MAQUETA CDG (gestionado por Ansible, rol base)"
     block: |
-      {% for h in groups['all'] | sort %}
+      {% for h in (groups['ipa_servidores'] + [inventory_hostname]) | unique | sort %}
       {{ hostvars[h].ansible_host }} {{ h }}.{{ base_dominio }} {{ h }}
-      {% if hostvars[h].ip_zona is defined %}
-      {{ hostvars[h].ip_zona }} {{ h }}.zona.{{ base_dominio }}
-      {% endif %}
       {% endfor %}
     state: "{{ 'present' if base_manage_hosts_file else 'absent' }}"
   tags: [base, identidad]

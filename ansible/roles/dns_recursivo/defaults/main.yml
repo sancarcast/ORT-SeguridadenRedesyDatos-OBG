@@ -6,6 +6,7 @@
 # solo ipa01 pueda consultar
 dns_clientes_autorizados:
   - "10.10.10.11/32"
+  - "10.10.40.11/32" # nb01 vpon
 
 # solo escucha la interfaz de zona dmz
 dns_direccion_escucha: 
@@ -35,3 +36,8 @@ dns_cache_registros: "64m"
 
 # no usar ipv6
 dns_usar_ipv6: false
+
+# dns zonas internas
+dns_zonas_internas:
+    - nombre: "lab.cdg.uy"
+      servidor: "10.10.10.11"

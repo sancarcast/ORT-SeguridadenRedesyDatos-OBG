@@ -29,3 +29,18 @@
   roles:
     - role: freeipa_dominio
       tags: [ipa-dominio]
+
+- name: Resolucion de nb01 a traves de dns01
+  hosts: nb01
+  become: true
+  tasks:
+    - name: Fijar dns01 como resolvedor
+      ansible.builtin.copy:
+        dest: /etc/resolv.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Gestionado por Ansible
+          search lab.cdg.uy
+          nameserver {{ hostvars['dns01'].ip_zona }}

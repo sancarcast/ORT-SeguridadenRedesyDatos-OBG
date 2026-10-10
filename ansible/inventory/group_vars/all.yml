@@ -3,3 +3,7 @@
 
 # puerto ssh de administracion
 ansible_port: 7664
+
+# dominio y realm de FreeIPA
+ipa_dominio: "lab.cdg.uy"
+ipa_realm: "LAB.CDG.UY"

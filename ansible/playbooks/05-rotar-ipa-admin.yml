@@ -1,0 +1,119 @@
+---
+# ================================================
+#  Rotacion de la contrasena de admin de FreeIPA
+# ================================================
+
+- name: Rotar la contrasena de admin de FreeIPA
+  hosts: ipa_servidores
+  become: true
+  gather_facts: false
+
+  tasks:
+
+    - name: Rotacion de la contrasena de admin
+      block:
+
+        - name: Avisar si no hay nada que rotar
+          ansible.builtin.debug:
+            msg: >-
+              No hay una rotacion pendiente. Generar la contrasena nueva con
+              scripts/rotar-admin-ipa.sh y volver a ejecutar este playbook.
+          when: ipa_admin_password_nueva is not defined
+
+        - name: Terminar si no hay nada que rotar
+          ansible.builtin.meta: end_play
+          when: ipa_admin_password_nueva is not defined
+
+        # --------------------------------------------
+        #  Cual de las dos es la vigente en FreeIPA
+        # --------------------------------------------
+
+        - name: Probar la contrasena vigente
+          ansible.builtin.command:
+            cmd: kinit admin
+            stdin: "{{ ipa_admin_password }}"
+          register: ipa_rot_vigente
+          failed_when: false
+          changed_when: false
+          no_log: true
+
+        - name: Probar la contrasena nueva
+          ansible.builtin.command:
+            cmd: kinit admin
+            stdin: "{{ ipa_admin_password_nueva }}"
+          register: ipa_rot_nueva
+          failed_when: false
+          changed_when: false
+          when: ipa_rot_vigente.rc != 0
+          no_log: true
+
+        - name: Detener si ninguna de las dos es valida
+          ansible.builtin.fail:
+            msg: >-
+              Ni la contrasena vigente ni la nueva autentican a admin en FreeIPA.
+              Revisar los archivos de Vault de {{ inventory_hostname }}. No se modifico nada.
+          when:
+            - ipa_rot_vigente.rc != 0
+            - ipa_rot_nueva.rc | default(1) != 0
+
+        # -------------
+        #  Aplicacion
+        # -------------
+
+        - name: Aplicar la contrasena nueva en FreeIPA
+          freeipa.ansible_freeipa.ipauser:
+            ipaadmin_password: "{{ ipa_admin_password }}"
+            name: admin
+            password: "{{ ipa_admin_password_nueva }}"
+            update_password: always
+            state: present
+          when: ipa_rot_vigente.rc == 0
+          no_log: true
+
+        - name: Comprobar que la contrasena nueva autentica
+          ansible.builtin.command:
+            cmd: kinit admin
+            stdin: "{{ ipa_admin_password_nueva }}"
+          changed_when: false
+          no_log: true
+
+        # ---------------------
+        #  Promocion en Vault
+        # ---------------------
+
+        - name: Promover la contrasena nueva a vigente
+          delegate_to: localhost
+          become: false
+          block:
+
+            - name: Reemplazar el archivo cifrado vigente por el nuevo
+              ansible.builtin.copy:
+                src: "{{ inventory_dir }}/host_vars/{{ inventory_hostname }}/ipa_admin_password_nueva.yml"
+                dest: "{{ inventory_dir }}/host_vars/{{ inventory_hostname }}/ipa_admin_password.yml"
+                remote_src: true
+                mode: "0600"
+
+            - name: Renombrar la variable dentro del archivo
+              ansible.builtin.replace:
+                path: "{{ inventory_dir }}/host_vars/{{ inventory_hostname }}/ipa_admin_password.yml"
+                regexp: '^ipa_admin_password_nueva:'
+                replace: 'ipa_admin_password:'
+
+            - name: Retirar el archivo de la rotacion pendiente
+              ansible.builtin.file:
+                path: "{{ inventory_dir }}/host_vars/{{ inventory_hostname }}/ipa_admin_password_nueva.yml"
+                state: absent
+
+        - name: Recordar que falta commitear
+          ansible.builtin.debug:
+            msg: >-
+              Rotacion completada. Commitear inventory/host_vars/{{ inventory_hostname }}/ipa_admin_password.yml.
+
+      always:
+
+        - name: Destruir los tickets
+          ansible.builtin.command:
+            cmd: kdestroy -A
+          changed_when: false
+          failed_when: false
+          no_log: true

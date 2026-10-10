@@ -16,7 +16,7 @@ server:
     # escucha en lo, dmz y gestion
     interface: 127.0.0.1
 {% for ip in dns_direccion_escucha %}
-interface: {{ ip }}
+    interface: {{ ip }}
 {% endfor %}
     port: 53
 
@@ -53,7 +53,7 @@ interface: {{ ip }}
     harden-referral-path: yes
     harden-algo-downgrade: yes
 
-    # rechazar rfc1918
+    # rechazar rfc1918 en respuestas publicas
     private-address: 10.0.0.0/8
     private-address: 172.16.0.0/12
     private-address: 192.168.0.0/16
@@ -61,13 +61,19 @@ interface: {{ ip }}
     private-address: fd00::/8
     private-address: fe80::/10
 
+    # zonas internas: sin firma, y con direcciones privadas permitidas
+{% for zona in dns_zonas_internas %}
+    domain-insecure: "{{ zona.nombre }}"
+    private-domain: "{{ zona.nombre }}"
+{% endfor %}
+
     # aleatorizar mayus y minus
     use-caps-for-id: yes
 
-    # aleatorizar puerto origen
+    # rotar el orden de los registros
     rrset-roundrobin: yes
 
-    # No responde consultas con dir de origen no enrutable/reservada
+    # no consultar a localhost como servidor, y limpiar la cache ante respuestas no solicitadas
     do-not-query-localhost: yes
     unwanted-reply-threshold: 10000000
 
@@ -76,8 +82,14 @@ interface: {{ ip }}
     msg-cache-size: {{ dns_cache_mensajes }}
     rrset-cache-size: {{ dns_cache_registros }}
 
-    # nivele de registro
+    # nivel de registro
     verbosity: 1
     log-queries: no
     log-servfail: yes
     use-syslog: yes
+
+{% for zona in dns_zonas_internas %}
+forward-zone:
+    name: "{{ zona.nombre }}"
+    forward-addr: {{ zona.servidor }}
+{% endfor %}

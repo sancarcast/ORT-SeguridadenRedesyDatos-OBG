@@ -137,6 +137,30 @@
     state: present
   tags: [ipa-dominio, ipa-politica]
 
+# Manejo de registros DNS
+
+- name: Registros A de los hosts (direccion de gestion, con PTR)
+  freeipa.ansible_freeipa.ipadnsrecord:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    zone_name: "{{ ipa_dominio }}"
+    name: "{{ item }}"
+    a_ip_address: "{{ hostvars[item].ansible_host }}"
+    a_create_reverse: true
+    state: present
+  loop: "{{ groups['all'] | sort }}"
+  tags: [ipa-dominio, ipa-dns]
+
+- name: Registros A de los hosts (direccion de la zona de servicio)
+  freeipa.ansible_freeipa.ipadnsrecord:
+    ipaadmin_password: "{{ ipa_admin_password }}"
+    zone_name: "{{ ipa_dominio }}"
+    name: "{{ item }}.zona"
+    a_ip_address: "{{ hostvars[item].ip_zona }}"
+    state: present
+  loop: "{{ groups['all'] | sort }}"
+  when: hostvars[item].ip_zona is defined
+  tags: [ipa-dominio, ipa-dns]
+
 #  Verificacion
 
 - name: Verificar el acceso
