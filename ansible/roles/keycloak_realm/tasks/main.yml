@@ -35,6 +35,11 @@
         admin_events_enabled: true
         admin_events_details_enabled: true
         otp_policy_type: totp
+        otp_policy_algorithm: HmacSHA1
+        otp_policy_digits: 6
+        otp_policy_period: 30
+        otp_policy_look_ahead_window: 1
+        otp_policy_initial_counter: 12
       loop: [creacion, convergencia]
       loop_control:
         label: "{{ item }}"
@@ -167,6 +172,27 @@
           Authorization: "Bearer {{ kcr_token.json.access_token }}"
         return_content: true
       register: kcr_totp
+
+    - name: Consultar la politica de OTP del realm
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/admin/realms/{{ kcr_realm }}"
+        headers:
+          Authorization: "Bearer {{ kcr_token.json.access_token }}"
+        return_content: true
+      register: kcr_realm_info
+
+    - name: Comprobar la politica de OTP
+      ansible.builtin.assert:
+        that:
+          - kcr_realm_info.json.otpPolicyType == 'totp'
+          - kcr_realm_info.json.otpPolicyAlgorithm == 'HmacSHA1'
+          - kcr_realm_info.json.otpPolicyDigits == 6
+          - kcr_realm_info.json.otpPolicyPeriod == 30
+        fail_msg: >-
+          La politica de OTP del realm es invalida: tipo {{ kcr_realm_info.json.otpPolicyType }},
+          algoritmo {{ kcr_realm_info.json.otpPolicyAlgorithm }}, digitos
+          {{ kcr_realm_info.json.otpPolicyDigits }}, periodo {{ kcr_realm_info.json.otpPolicyPeriod }}.
+        success_msg: "Politica de OTP: totp, HmacSHA1, 6 digitos, 30 segundos"
 
     - name: Comprobar que TOTP es accion por defecto
       ansible.builtin.assert:
