@@ -1,0 +1,26 @@
+---
+# Rol keycloak_realm
+
+kcr_realm: cdg
+kcr_nombre_visible: "Corporación de Generación"
+
+# keycloak_hostname del rol keycloak
+kcr_hostname: "sso.{{ ipa_dominio }}"
+kcr_url: "https://{{ kcr_hostname }}"
+
+# Administrador temporal del primer arranque
+kcr_admin_usuario: kcadmin
+
+# Federacion con FreeIPA
+kcr_ldap_servidor: "ldaps://ipa01.{{ ipa_dominio }}:636"
+kcr_ldap_base: "{{ 'dc=' ~ (ipa_dominio.split('.') | join(',dc=')) }}"
+kcr_ldap_cuenta: "uid=keycloak,cn=sysaccounts,cn=etc,{{ kcr_ldap_base }}"
+kcr_ldap_password: "{{ hostvars['ipa01'].ipa_cuenta_keycloak_password }}"
+
+# Solo grupos del proyecto se publican como roles
+kcr_ldap_filtro_grupos: "(cn=grp-*)"
+
+# Verificacion
+kcr_pruebas:
+  - { usuario: adm.infra, rol: grp-adm-infra }
+  - { usuario: op.soc, rol: grp-op-soc }

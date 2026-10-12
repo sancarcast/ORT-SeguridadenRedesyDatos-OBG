@@ -171,6 +171,29 @@
   loop: "{{ ipa_alias_servicios }}"
   tags: [ipa-dominio, ipa-dns]
 
+- name: Comprobar si existe la cuenta de servicio de Keycloak
+  ansible.builtin.command:
+    argv: [ldapsearch, -Y, EXTERNAL, -H, "{{ ipa_ldapi }}", -b, "uid=keycloak,cn=sysaccounts,cn=etc,{{ ipa_base_dn }}", -s, base, -LLL, dn]
+  register: ipa_cuenta_kc
+  changed_when: false
+  failed_when: ipa_cuenta_kc.rc not in [0, 32]
+  tags: [ipa-dominio, ipa-cuentas]
+
+- name: Crear la cuenta de servicio de Keycloak
+  ansible.builtin.command:
+    argv: [ldapadd, -Y, EXTERNAL, -H, "{{ ipa_ldapi }}"]
+    stdin: |
+      dn: uid=keycloak,cn=sysaccounts,cn=etc,{{ ipa_base_dn }}
+      objectClass: account
+      objectClass: simplesecurityobject
+      uid: keycloak
+      userPassword: {{ ipa_cuenta_keycloak_password }}
+      passwordExpirationTime: 20380119031407Z
+      nsIdleTimeout: 0
+  when: ipa_cuenta_kc.rc == 32
+  no_log: true
+  tags: [ipa-dominio, ipa-cuentas]
+
 #  Verificacion
 
 - name: Verificar el acceso

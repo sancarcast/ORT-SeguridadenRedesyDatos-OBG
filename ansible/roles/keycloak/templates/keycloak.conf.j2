@@ -11,4 +11,8 @@ https-port={{ keycloak_puerto_https }}
 https-certificate-file={{ keycloak_tls_dir }}/sso.crt
 https-certificate-key-file={{ keycloak_tls_dir }}/sso.key
 
+# Confianza en la CA de FreeIPA
+truststore-paths={{ keycloak_tls_dir }}/ipa-ca.pem
+
+cache=local
 log=console

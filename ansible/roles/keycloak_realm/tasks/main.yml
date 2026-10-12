@@ -1,0 +1,176 @@
+---
+# ====================
+#  Rol keycloak_realm
+# ====================
+
+- name: Configurar el realm
+  tags: [keycloak-realm]
+  module_defaults:
+    group/community.general.keycloak:
+      auth_keycloak_url: "{{ kcr_url }}"
+      auth_realm: master
+      auth_client_id: admin-cli
+      auth_username: "{{ kcr_admin_usuario }}"
+      auth_password: "{{ keycloak_bootstrap_admin_password }}"
+      validate_certs: true
+  block:
+
+    - name: Crear el realm
+      community.general.keycloak_realm:
+        id: "{{ kcr_realm }}"
+        realm: "{{ kcr_realm }}"
+        display_name: "{{ kcr_nombre_visible }}"
+        enabled: true
+        state: present
+        ssl_required: all
+        registration_allowed: false
+        login_with_email_allowed: false
+        access_token_lifespan: 300
+        brute_force_protected: true
+        failure_factor: 5
+        max_failure_wait_seconds: 900
+        permanent_lockout: false
+        events_enabled: true
+        events_listeners: [jboss-logging]
+        admin_events_enabled: true
+        admin_events_details_enabled: true
+        otp_policy_type: totp
+      loop: [creacion, convergencia]
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Federar el realm con FreeIPA
+      community.general.keycloak_user_federation:
+        realm: "{{ kcr_realm }}"
+        name: freeipa
+        state: present
+        provider_id: ldap
+        provider_type: org.keycloak.storage.UserStorageProvider
+        remove_unspecified_mappers: false
+        bind_credential_update_mode: only_indirect
+        config:
+          enabled: true
+          priority: 0
+          vendor: rhds
+          connectionUrl: "{{ kcr_ldap_servidor }}"
+          authType: simple
+          bindDn: "{{ kcr_ldap_cuenta }}"
+          bindCredential: "{{ kcr_ldap_password }}"
+          usersDn: "cn=users,cn=accounts,{{ kcr_ldap_base }}"
+          usernameLDAPAttribute: uid
+          rdnLDAPAttribute: uid
+          uuidLDAPAttribute: ipaUniqueID
+          userObjectClasses: "inetOrgPerson, organizationalPerson"
+          searchScope: "1"
+          editMode: READ_ONLY
+          importEnabled: true
+          syncRegistrations: false
+          pagination: true
+        mappers:
+          - name: grupos-ipa-a-roles
+            providerId: role-ldap-mapper
+            providerType: org.keycloak.storage.ldap.mappers.LDAPStorageMapper
+            config:
+              roles.dn: "cn=groups,cn=accounts,{{ kcr_ldap_base }}"
+              role.name.ldap.attribute: cn
+              role.object.classes: groupOfNames
+              membership.ldap.attribute: member
+              membership.attribute.type: DN
+              membership.user.ldap.attribute: uid
+              roles.ldap.filter: "{{ kcr_ldap_filtro_grupos }}"
+              mode: READ_ONLY
+              user.roles.retrieve.strategy: LOAD_ROLES_BY_MEMBER_ATTRIBUTE
+              use.realm.roles.mapping: "true"
+      no_log: true
+
+    - name: Pedir TOTP a los usuarios al ingresar por primera vez
+      community.general.keycloak_authentication_required_actions:
+        realm: "{{ kcr_realm }}"
+        state: present
+        required_actions:
+          - alias: CONFIGURE_TOTP
+            name: Configure OTP
+            providerId: CONFIGURE_TOTP
+            enabled: true
+            defaultAction: true
+            priority: 10
+
+#  Verificacion
+
+- name: Verificar el realm
+  tags: [keycloak-realm, verificacion]
+  block:
+
+    - name: Obtener un token de administracion
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/realms/master/protocol/openid-connect/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          client_id: admin-cli
+          grant_type: password
+          username: "{{ kcr_admin_usuario }}"
+          password: "{{ keycloak_bootstrap_admin_password }}"
+        return_content: true
+      register: kcr_token
+      no_log: true
+
+    - name: Buscar los usuarios de prueba
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/admin/realms/{{ kcr_realm }}/users?username={{ item.usuario }}&exact=true"
+        headers:
+          Authorization: "Bearer {{ kcr_token.json.access_token }}"
+        return_content: true
+      loop: "{{ kcr_pruebas }}"
+      loop_control:
+        label: "{{ item.usuario }}"
+      register: kcr_usuarios
+
+    - name: Comprobar que FreeIPA entrego a cada usuario
+      ansible.builtin.assert:
+        that:
+          - item.json | length == 1
+        fail_msg: >-
+          {{ item.item.usuario }} no aparece en el realm. Revisar la cuenta de servicio
+          en FreeIPA, la conexion LDAPS y el filtro de usuarios.
+      loop: "{{ kcr_usuarios.results }}"
+      loop_control:
+        label: "{{ item.item.usuario }}"
+
+    - name: Consultar los roles efectivos de cada usuario
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/admin/realms/{{ kcr_realm }}/users/{{ item.json[0].id }}/role-mappings/realm/composite"
+        headers:
+          Authorization: "Bearer {{ kcr_token.json.access_token }}"
+        return_content: true
+      loop: "{{ kcr_usuarios.results }}"
+      loop_control:
+        label: "{{ item.item.usuario }}"
+      register: kcr_roles
+
+    - name: Comprobar que cada usuario tiene el rol de su grupo
+      ansible.builtin.assert:
+        that:
+          - item.item.item.rol in (item.json | map(attribute='name') | list)
+        fail_msg: >-
+          {{ item.item.item.usuario }} no tiene el rol {{ item.item.item.rol }}.
+          Roles obtenidos: {{ item.json | map(attribute='name') | list }}.
+        success_msg: "{{ item.item.item.usuario }} tiene el rol {{ item.item.item.rol }}"
+      loop: "{{ kcr_roles.results }}"
+      loop_control:
+        label: "{{ item.item.item.usuario }}"
+
+    - name: Consultar la accion obligatoria de TOTP
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/admin/realms/{{ kcr_realm }}/authentication/required-actions/CONFIGURE_TOTP"
+        headers:
+          Authorization: "Bearer {{ kcr_token.json.access_token }}"
+        return_content: true
+      register: kcr_totp
+
+    - name: Comprobar que TOTP es accion por defecto
+      ansible.builtin.assert:
+        that:
+          - kcr_totp.json.enabled
+          - kcr_totp.json.defaultAction
+        success_msg: "TOTP habilitado y obligatorio para los usuarios nuevos del realm"

@@ -1,7 +1,7 @@
 ---
-# ================
+# ===============
 #  Rol keycloak
-# ================
+# ===============
 
 - name: Comprobar que esta definido el checksum de la distribucion
   ansible.builtin.assert:
@@ -25,7 +25,7 @@
 
 #  Paquetes
 
-# aclpara ejecutar tareas sin privilegios
+# acl para ejecutar tareas sin privilegios
 - name: Instalar PostgreSQL y dependencias
   ansible.builtin.apt:
     name:
@@ -37,7 +37,6 @@
   tags: [keycloak, paquetes]
 
 #  Base de datos
-
 - name: Comprobar si existe el rol de base de datos
   ansible.builtin.command:
     argv: [psql, -tAc, "SELECT 1 FROM pg_roles WHERE rolname='{{ keycloak_db_usuario }}'"]
@@ -305,6 +304,17 @@
 
 #  Configuracion y servicio
 
+- name: Copiar la CA de FreeIPA al almacen de confianza de Keycloak
+  ansible.builtin.copy:
+    src: /etc/ipa/ca.crt
+    dest: "{{ keycloak_tls_dir }}/ipa-ca.pem"
+    remote_src: true
+    owner: root
+    group: "{{ keycloak_usuario }}"
+    mode: "0644"
+  notify: keycloak configuracion cambiada
+  tags: [keycloak]
+
 - name: Desplegar la configuracion
   ansible.builtin.template:
     src: keycloak.conf.j2
@@ -357,7 +367,7 @@
     return_content: true
   register: keycloak_oidc
   until: keycloak_oidc.status | default(0) == 200
-  retries: 30
+  retries: 60
   delay: 10
   tags: [keycloak, verificacion]
 

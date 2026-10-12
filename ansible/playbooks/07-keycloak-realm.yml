@@ -1,0 +1,13 @@
+---
+# =============================================================
+#  Realm de Keycloak: federacion con FreeIPA, roles y TOTP
+# =============================================================
+
+- name: Realm de Keycloak
+  hosts: kc01
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: keycloak_realm
+      tags: [keycloak-realm]

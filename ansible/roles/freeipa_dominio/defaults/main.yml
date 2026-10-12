@@ -88,3 +88,7 @@ ipa_depuracion: false
 ipa_alias_servicios:
   - nombre: sso
     destino: kc01
+
+# Keycloak realm
+ipa_base_dn: "{{ 'dc=' ~ (ipa_dominio.split('.') | join(',dc=')) }}"
+ipa_ldapi: "ldapi://%2Fvar%2Frun%2Fslapd-{{ ipa_realm | replace('.', '-') }}.socket"
