@@ -1,9 +1,9 @@
 ---
 # =============================================================
-#  Keycloak (proveedor OIDC/OAuth2)
+#  Keycloak server y realm
 # =============================================================
 
-- name: Keycloak
+- name: Keycloak (server y realm)
   hosts: kc01
   become: true
   force_handlers: true
@@ -11,3 +11,5 @@
   roles:
     - role: keycloak
       tags: [keycloak]
+    - role: keycloak_realm
+      tags: [keycloak-realm]
