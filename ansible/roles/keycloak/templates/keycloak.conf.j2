@@ -1,0 +1,14 @@
+# keycloak.conf - gestionado por Ansible
+# Los secretos van en /etc/keycloak/keycloak.env
+
+db=postgres
+db-url=jdbc:postgresql://localhost:5432/{{ keycloak_db_nombre }}
+db-username={{ keycloak_db_usuario }}
+
+hostname=https://{{ keycloak_hostname }}
+http-enabled=false
+https-port={{ keycloak_puerto_https }}
+https-certificate-file={{ keycloak_tls_dir }}/sso.crt
+https-certificate-key-file={{ keycloak_tls_dir }}/sso.key
+
+log=console

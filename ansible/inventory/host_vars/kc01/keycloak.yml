@@ -1,3 +1,5 @@
 ---
 keycloak_version: "26.8.0"
 keycloak_sha256: "9e41da899f838a58cd510fc98ed4f7cadc715aed5683e42aca20a0c9a2a3980a"
+keycloak_java_version: "21.0.12.1+1"
+keycloak_java_sha256: "2413149700df0f7d440500a84a8f764c535f21e5a5e87d38328b64eec2c5b500"

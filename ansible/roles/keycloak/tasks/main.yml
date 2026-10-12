@@ -1,7 +1,7 @@
 ---
-# ==============
+# ================
 #  Rol keycloak
-# ==============
+# ================
 
 - name: Comprobar que esta definido el checksum de la distribucion
   ansible.builtin.assert:
@@ -13,9 +13,19 @@
       curl -fsSL {{ keycloak_url }} | sha256sum
   tags: [keycloak]
 
+- name: Comprobar que esta definido el checksum de Java
+  ansible.builtin.assert:
+    that:
+      - keycloak_java_sha256 | length == 64
+    fail_msg: >-
+      Falta keycloak_java_sha256 en inventory/host_vars/{{ inventory_hostname }}/keycloak.yml.
+      Adoptium publica el checksum junto a cada archivo:
+      curl -fsSL {{ keycloak_java_url }}.sha256.txt
+  tags: [keycloak]
+
 #  Paquetes
 
-# acl: Ansible lo necesita para ejecutar tareas como un usuario sin privilegios
+# aclpara ejecutar tareas sin privilegios
 - name: Instalar PostgreSQL y dependencias
   ansible.builtin.apt:
     name:
@@ -25,26 +35,6 @@
     update_cache: true
     lock_timeout: 300
   tags: [keycloak, paquetes]
-
-- name: Instalar Java 21
-  tags: [keycloak, paquetes]
-  block:
-    - name: Instalar Java 21 desde backports
-      ansible.builtin.apt:
-        name: "{{ keycloak_java_paquete }}"
-        default_release: "{{ ansible_distribution_release }}-backports"
-        state: present
-        update_cache: true
-        lock_timeout: 300
-  rescue:
-    - name: Informar que Java 21 no esta disponible
-      ansible.builtin.fail:
-        msg: >-
-          No se pudo instalar {{ keycloak_java_paquete }} desde
-          {{ ansible_distribution_release }}-backports. Debian 12 solo trae Java 17 en su
-          repositorio principal y Keycloak 26 necesita Java 21. Verificar con
-          'apt-cache policy {{ keycloak_java_paquete }}' y que backports este en
-          /etc/apt/sources.list.
 
 #  Base de datos
 
@@ -81,6 +71,7 @@
   tags: [keycloak, db]
 
 #  Usuario y directorios
+
 - name: Crear el grupo del servicio
   ansible.builtin.group:
     name: "{{ keycloak_usuario }}"
@@ -109,6 +100,56 @@
     - { path: "{{ keycloak_conf_dir }}", owner: root, mode: "0750" }
     - { path: "{{ keycloak_tls_dir }}", owner: root, mode: "0750" }
   tags: [keycloak]
+
+#  Java 21
+
+- name: Crear el directorio de Java
+  ansible.builtin.file:
+    path: "{{ keycloak_java_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [keycloak, java]
+
+- name: Descargar Java
+  ansible.builtin.get_url:
+    url: "{{ keycloak_java_url }}"
+    dest: "/var/tmp/temurin-{{ keycloak_java_version }}.tar.gz"
+    checksum: "sha256:{{ keycloak_java_sha256 }}"
+    mode: "0644"
+    timeout: 120
+  tags: [keycloak, java]
+
+- name: Leer la version de Java instalada
+  ansible.builtin.slurp:
+    src: "{{ keycloak_java_dir }}/.version-ansible"
+  register: keycloak_java_instalada
+  failed_when: false
+  tags: [keycloak, java]
+
+- name: Extraer Java
+  ansible.builtin.unarchive:
+    src: "/var/tmp/temurin-{{ keycloak_java_version }}.tar.gz"
+    dest: "{{ keycloak_java_dir }}"
+    remote_src: true
+    owner: root
+    group: root
+    extra_opts: ["--strip-components=1"]
+  when: >-
+    keycloak_java_instalada.content is not defined or
+    (keycloak_java_instalada.content | b64decode | trim) != keycloak_java_version
+  notify: keycloak configuracion cambiada
+  tags: [keycloak, java]
+
+- name: Registrar la version de Java instalada
+  ansible.builtin.copy:
+    content: "{{ keycloak_java_version }}\n"
+    dest: "{{ keycloak_java_dir }}/.version-ansible"
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [keycloak, java]
 
 #  Distribucion
 
@@ -210,12 +251,27 @@
       exit 0
   tags: [keycloak, certificado]
 
+- name: Instalar certmonger
+  ansible.builtin.apt:
+    name: certmonger
+    state: present
+    update_cache: true
+    lock_timeout: 300
+  tags: [keycloak, certificado]
+
+- name: Habilitar y arrancar certmonger
+  ansible.builtin.systemd:
+    name: certmonger
+    enabled: true
+    state: started
+  tags: [keycloak, certificado]
+
 - name: Consultar si ya hay un pedido de certificado
   ansible.builtin.command:
     cmd: "getcert list -f {{ keycloak_tls_dir }}/sso.crt"
   register: keycloak_getcert
   changed_when: false
-  failed_when: false
+  failed_when: keycloak_getcert.rc not in [0, 1]
   tags: [keycloak, certificado]
 
 - name: Pedir el certificado a la CA de FreeIPA
@@ -238,7 +294,7 @@
       - "{{ keycloak_fqdn }}"
       - -C
       - /usr/local/sbin/keycloak-cert-hook
-  when: "'tracked: 0' in keycloak_getcert.stdout"
+  when: "'Request ID' not in keycloak_getcert.stdout"
   tags: [keycloak, certificado]
 
 - name: Esperar a que exista el certificado

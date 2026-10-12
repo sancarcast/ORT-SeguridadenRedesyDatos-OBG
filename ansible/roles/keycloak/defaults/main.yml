@@ -1,5 +1,5 @@
 ---
-# Rol keycloak
+# Rol keycloak - servidor OIDC/OAuth2 en kc01
 
 # Version de la distribucion
 keycloak_version: "26.8.0"
@@ -14,7 +14,7 @@ keycloak_dir: /opt/keycloak
 keycloak_conf_dir: /etc/keycloak
 keycloak_tls_dir: /etc/keycloak/tls
 
-# Nombre publico: es el emisor (issuer) OIDC
+# Nombre publico
 keycloak_hostname: "sso.{{ ipa_dominio }}"
 keycloak_fqdn: "{{ inventory_hostname }}.{{ ipa_dominio }}"
 keycloak_puerto_https: 443
@@ -22,9 +22,15 @@ keycloak_puerto_https: 443
 keycloak_db_nombre: keycloak
 keycloak_db_usuario: keycloak
 
-# Debian 12 no trae Java 21 en su repositorio principa
-keycloak_java_paquete: openjdk-21-jre-headless
-keycloak_java_home: /usr/lib/jvm/java-21-openjdk-amd64
+# Java 21
+keycloak_java_version: "21.0.12.1+1"
+
+# checksum SHA-256
+keycloak_java_sha256: ""
+
+keycloak_java_url: "https://github.com/adoptium/temurin21-binaries/releases/download/{{ ('jdk-' ~ keycloak_java_version) | urlencode }}/OpenJDK21U-jre_x64_linux_hotspot_{{ keycloak_java_version | replace('+', '_') }}.tar.gz"
+keycloak_java_dir: /opt/java/temurin-21-jre
+keycloak_java_home: "{{ keycloak_java_dir }}"
 
 # Memoria de la JVM
 keycloak_heap_inicial_pct: 25
