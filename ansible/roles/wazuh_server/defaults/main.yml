@@ -1,0 +1,15 @@
+---
+# Rol wazuh_server (manager, indexador y dashboard)
+
+# Serie de Wazuh
+wazuh_serie: "4.14"
+wazuh_install_url: "https://packages.wazuh.com/{{ wazuh_serie }}/wazuh-install.sh"
+
+# checksum SHA-256
+wazuh_install_sha256: ""
+
+# Dir donde se descarga el script y donde queda wazuh-install-files.tar
+wazuh_install_dir: /root
+
+# Aborto si host no cumple el minimo de hardware
+wazuh_ignorar_requisitos: false

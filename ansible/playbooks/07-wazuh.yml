@@ -1,0 +1,13 @@
+---
+# =============================================================
+#  Wazuh (SIEM)
+# =============================================================
+
+- name: Wazuh
+  hosts: wazuh01
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: wazuh_server
+      tags: [wazuh]

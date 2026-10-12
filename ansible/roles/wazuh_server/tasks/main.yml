@@ -1,0 +1,248 @@
+---
+# ===================
+#  Rol wazuh_server
+# ===================
+
+- name: Comprobar que esta definido el checksum del asistente
+  ansible.builtin.assert:
+    that:
+      - wazuh_install_sha256 | length == 64
+    fail_msg: >-
+      Falta wazuh_install_sha256 en inventory/host_vars/{{ inventory_hostname }}/wazuh.yml.
+      Calcularlo una vez desde la descarga oficial:
+      curl -fsSL {{ wazuh_install_url }} | sha256sum
+  tags: [wazuh]
+
+- name: Comprobar que esta definida la contrasena de registro de agentes
+  ansible.builtin.assert:
+    that:
+      - wazuh_registro_password is defined
+      - wazuh_registro_password | length >= 16
+    fail_msg: >-
+      Falta wazuh_registro_password en Vault (host_vars/{{ inventory_hostname }}), o es corta.
+      Ver docs/adr/ADR-008 para crear un secreto.
+  tags: [wazuh]
+
+#  Instalacion
+
+- name: Instalar las dependencias del asistente
+  ansible.builtin.apt:
+    name:
+      - curl
+      - tar
+      - gnupg
+      - apt-transport-https
+      - lsb-release
+      - libcap2-bin
+    state: present
+    update_cache: true
+    lock_timeout: 300
+  tags: [wazuh, paquetes]
+
+- name: Comprobar si Wazuh ya esta instalado
+  ansible.builtin.command:
+    cmd: dpkg-query -W wazuh-dashboard
+  register: wazuh_instalado
+  changed_when: false
+  failed_when: false
+  tags: [wazuh]
+
+- name: Instalar Wazuh
+  when: wazuh_instalado.rc != 0
+  tags: [wazuh]
+  block:
+
+    - name: Descargar el asistente de instalacion
+      ansible.builtin.get_url:
+        url: "{{ wazuh_install_url }}"
+        dest: "{{ wazuh_install_dir }}/wazuh-install.sh"
+        checksum: "sha256:{{ wazuh_install_sha256 }}"
+        owner: root
+        group: root
+        mode: "0700"
+        timeout: 120
+
+    # umask 0022
+    - name: Ejecutar el asistente (todo en uno)
+      ansible.builtin.shell:
+        cmd: >-
+          umask 0022 &&
+          bash {{ wazuh_install_dir }}/wazuh-install.sh -a
+          {{ '-i' if wazuh_ignorar_requisitos else '' }}
+        chdir: "{{ wazuh_install_dir }}"
+      no_log: true
+      async: 3000
+      poll: 20
+      register: wazuh_instalacion
+
+  rescue:
+
+    - name: Recuperar el detalle del fallo
+      ansible.builtin.shell:
+        cmd: "grep -E 'ERROR|WARNING' /var/log/wazuh-install.log | tail -25"
+      register: wazuh_error
+      changed_when: false
+      failed_when: false
+
+    - name: Informar el fallo de la instalacion
+      ansible.builtin.fail:
+        msg:
+          - "La instalacion de Wazuh fallo en {{ inventory_hostname }}."
+          - "{{ wazuh_error.stdout_lines | default(['Sin detalle en /var/log/wazuh-install.log']) }}"
+          - "Si quedo instalado a medias, desinstalar con: bash {{ wazuh_install_dir }}/wazuh-install.sh -u"
+
+#  Secretos generados por el asistente
+
+- name: Restringir el archivo de certificados y contrasenas
+  ansible.builtin.file:
+    path: "{{ wazuh_install_dir }}/wazuh-install-files.tar"
+    owner: root
+    group: root
+    mode: "0600"
+  tags: [wazuh]
+
+- name: Ocultar las contrasenas en el registro de la instalacion
+  ansible.builtin.replace:
+    path: /var/log/wazuh-install.log
+    regexp: '(?i)(password:\s*)\S+'
+    replace: '\1[oculta]'
+    mode: "0600"
+  failed_when: false
+  tags: [wazuh]
+
+#  Enrolamiento de agentes con contrasena
+
+- name: Definir la contrasena de registro de agentes
+  ansible.builtin.copy:
+    content: "{{ wazuh_registro_password }}\n"
+    dest: /var/ossec/etc/authd.pass
+    owner: root
+    group: wazuh
+    mode: "0640"
+  no_log: true
+  notify: wazuh configuracion cambiada
+  tags: [wazuh]
+
+- name: Exigir la contrasena en el servicio de registro
+  ansible.builtin.replace:
+    path: /var/ossec/etc/ossec.conf
+    regexp: '<use_password>no</use_password>'
+    replace: '<use_password>yes</use_password>'
+  notify: wazuh configuracion cambiada
+  tags: [wazuh]
+
+- name: Aplicar los cambios pendientes
+  ansible.builtin.meta: flush_handlers
+  tags: [wazuh] 
+
+- name: Comprobar que el registro exige contrasena
+  ansible.builtin.command:
+    cmd: grep -c '<use_password>yes</use_password>' /var/ossec/etc/ossec.conf
+  register: wazuh_use_password
+  changed_when: false
+  failed_when: wazuh_use_password.stdout | trim != '1'
+  tags: [wazuh, verificacion]
+
+#  Verificacion
+
+- name: Leer la contrasena de admin del indexador
+  ansible.builtin.shell:
+    cmd: |
+      tar -O -xf {{ wazuh_install_dir }}/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt \
+        | grep -A1 "indexer_username: 'admin'" | tail -n1 \
+        | sed -E "s/.*indexer_password: '([^']*)'.*/\1/"
+  register: wazuh_admin_pw
+  changed_when: false
+  no_log: true
+  tags: [wazuh, verificacion]
+
+- name: Leer la contrasena del usuario wazuh de la API
+  ansible.builtin.shell:
+    cmd: |
+      tar -O -xf {{ wazuh_install_dir }}/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt \
+        | grep -A1 "api_username: 'wazuh'" | tail -n1 \
+        | sed -E "s/.*api_password: '([^']*)'.*/\1/"
+  register: wazuh_api_pw
+  changed_when: false
+  no_log: true
+  tags: [wazuh, verificacion]
+
+- name: Comprobar que se leyeron las contrasenas
+  ansible.builtin.assert:
+    that:
+      - wazuh_admin_pw.stdout | trim | length >= 8
+      - wazuh_api_pw.stdout | trim | length >= 8
+    fail_msg: >-
+      No se pudieron leer las contrasenas de wazuh-passwords.txt. Revisar el formato
+      del archivo dentro de {{ wazuh_install_dir }}/wazuh-install-files.tar.
+  tags: [wazuh, verificacion]
+
+- name: Comprobar que los servicios estan activos
+  ansible.builtin.command:
+    cmd: "systemctl is-active {{ item }}"
+  loop: [wazuh-manager, wazuh-indexer, wazuh-dashboard, filebeat]
+  register: wazuh_servicios
+  changed_when: false
+  failed_when: wazuh_servicios.stdout | trim != 'active'
+  tags: [wazuh, verificacion]
+
+- name: Esperar a que escuchen los puertos de los agentes
+  ansible.builtin.wait_for:
+    port: "{{ item }}"
+    timeout: 120
+  loop: [1514, 1515]
+  tags: [wazuh, verificacion]
+
+- name: Consultar la salud del indexador
+  ansible.builtin.uri:
+    url: https://127.0.0.1:9200/_cluster/health
+    url_username: admin
+    url_password: "{{ wazuh_admin_pw.stdout | trim }}"
+    force_basic_auth: true
+    validate_certs: false
+    return_content: true
+  register: wazuh_indexador
+  until: wazuh_indexador.status | default(0) == 200
+  retries: 12
+  delay: 10
+  no_log: true
+  tags: [wazuh, verificacion]
+
+- name: Pedir un token a la API de Wazuh
+  ansible.builtin.uri:
+    url: https://127.0.0.1:55000/security/user/authenticate?raw=true
+    method: POST
+    url_username: wazuh
+    url_password: "{{ wazuh_api_pw.stdout | trim }}"
+    force_basic_auth: true
+    validate_certs: false
+    return_content: true
+  register: wazuh_api
+  until: wazuh_api.status | default(0) == 200
+  retries: 12
+  delay: 10
+  no_log: true
+  tags: [wazuh, verificacion]
+
+- name: Consultar el dashboard
+  ansible.builtin.uri:
+    url: https://127.0.0.1/
+    validate_certs: false
+    follow_redirects: none
+    status_code: [200, 302]
+  register: wazuh_dashboard
+  until: wazuh_dashboard.status | default(0) in [200, 302]
+  retries: 12
+  delay: 10
+  tags: [wazuh, verificacion]
+
+- name: Verificar el resultado
+  ansible.builtin.assert:
+    that:
+      - wazuh_indexador.json.status in ['green', 'yellow']
+      - wazuh_api.content | length > 20
+    fail_msg: >-
+      Wazuh responde pero no esta sano: indexador {{ wazuh_indexador.json.status | default('?') }}.
+    success_msg: >-
+      Wazuh operativo: manager, indexador ({{ wazuh_indexador.json.status }}), API y dashboard
+  tags: [wazuh, verificacion]
