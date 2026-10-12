@@ -15,9 +15,14 @@ En el host Windows:
 En WSL:
 
 - git, gnupg, ansible-core
-- La coleccion community.general (`ansible-galaxy collection install community.general`), ansible-core no la trae y los roles la usan
+- Las colecciones de ansible (`ansible-galaxy collection install -r requirements.yml`, desde la carpeta ansible), ansible-core no las trae y los roles las usan
 - La clave privada GPG del integrante
 - Un par de claves ssh para entrar a las vms (distinto del que usamos para github)
+
+Para la demo:
+
+- Una app de autenticacion para el TOTP (usamos Microsoft Authenticator)
+- Un navegador en Windows con la CA de freeipa importada (ver seccion 9)
 
 ISO a descargar
 
@@ -97,6 +102,28 @@ transparente y no hay que pegar nada a mano
 
 **De momento los playbooks no piden contrasena. Pendiente configurarlo**
 
+**Secretos de una sola variable**
+
+Los secretos del dominio y de keycloak estan cifrados variable por variable, un archivo por
+secreto (no sirve `ansible-vault view`). La lista completa esta en docs/adr/ADR-008
+
+Para leer uno (despues limpiar la pantalla y el historial con `clear; history -c`):
+
+```bash
+ansible ipa01 -m debug -a "var=ipa_pwd_adm_infra"
+```
+
+Para crear uno nuevo, desde la carpeta ansible. Se crea una sola vez y se commitea, el
+despliegue desde cero no lo regenera:
+
+```bash
+tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 24 \
+  | ansible-vault encrypt_string --stdin-name "<variable>" \
+  > inventory/host_vars/<host>/<variable>.yml
+```
+
+Nunca pasar `--vault-password-file` a mano, la contrasena sale del ansible.cfg
+
 **Si clonas el repo**
 
 El vault-pass.gpg del repo esta cifrado para nuestras claves, no vas a poder
@@ -104,8 +131,42 @@ descifrarlo. Tampoco los archivos vault.yml. Hay que empezar de cero:
 
 1. Generar tu clave GPG
 2. Borrar ansible/vault-pass.gpg y generar uno nuevo cifrado para tu clave
-3. Borrar los inventory/host_vars/*/vault.yml, no se pueden recuperar
-4. Volver a crear los secretos que hagan falta con ansible-vault
+3. Borrar los archivos cifrados de inventory/host_vars/ (vault.yml y todos los que tengan !vault), no se pueden recuperar
+4. Volver a crear los secretos que hagan falta con ansible-vault, la lista esta en docs/adr/ADR-008
+
+# 2.3 Las vms y las zonas
+
+```
+vm          zona   ip gestion    ip zona       funcion
+bastion01   mgmt   10.10.10.42   -             bastion (jumpserver, pendiente)
+ipa01       app    10.10.10.11   10.10.30.11   freeipa (ldap, kerberos, ca, dns)
+kc01        app    10.10.10.12   10.10.30.12   keycloak
+srv01       app    10.10.10.21   10.10.30.21   servidor de ejemplo
+srv02       app    10.10.10.22   10.10.30.22   servidor de ejemplo
+wazuh01     soc    10.10.10.31   10.10.20.11   siem (pendiente)
+auto01      soc    10.10.10.32   10.10.20.12   automatizacion, n8n, ia (pendiente)
+gvm01       soc    10.10.10.33   10.10.20.13   greenbone (pendiente)
+nb01        dmz    10.10.10.41   10.10.40.11   netbird (pendiente)
+dns01       dmz    10.10.10.43   10.10.40.12   dns recursivo con dnssec (unbound)
+```
+
+rtr01 (opnsense) es el gateway de cada zona, la .254. La identidad (kerberos, ldap, dns) va por la
+red de gestion, no por la zona de servicio: asi no hay rutas asimetricas y rp_filter se queda en 1
+
+Resolucion de nombres:
+
+```
+cliente -> ipa01 (autoritativo de lab.cdg.uy, reenvia el resto) -> dns01 (recursivo, valida dnssec) -> internet
+```
+
+Estado:
+
+```
+hecho:      hardening de las 9 vms, dns de tres saltos, freeipa (usuarios, hbac, sudo),
+            keycloak (realm cdg federado con freeipa, totp, roles en el token)
+pendiente:  wazuh, vpn (netbird) y bastion (jumpserver), casos de uso y respuestas activas,
+            threat intel, greenbone, congelamiento y redespliegue desde cero
+```
 
 ---
 
@@ -150,6 +211,11 @@ VBoxManage modifyvm "rtr01" --nic5 hostonly --hostonlyadapter5 "VirtualBox Host-
 falta la de salida web o la de DNS, los hosts de esa zona no bajan paquetes y el error
 aparece en apt, no en el router. Ya nos paso con OPT1 y OPT3 despues de restaurar un backup
 
+Las reglas de DNS y de salida web de cada zona se necesitan para el primer despliegue: antes de que
+exista freeipa las vms resuelven contra dns publicos por el router. En la dmz la regla de DNS la
+usan dns01 y nb01. Las reglas entre zonas para trafico de identidad se sacaron, ahora va por gestion
+
+
 ---
 
 ## 4. Levantar las maquinas
@@ -170,6 +236,8 @@ vagrant up
 
 Levanta las 9 vms e instala la clave publica del admin en todas. Las vms quedan sin
 hardenizar, eso lo hace ansible despues
+
+kc01 lleva 4096 de ram en config.yaml (keycloak y postgresql en el mismo host)
 
 ---
 
@@ -215,6 +283,62 @@ ansible all -m shell -a "auditctl -l | wc -l" -b
 Idempotencia: correr el playbook dos veces seguidas, la segunda tiene que dar changed=0
 en las 9 maquinas. Esa salida va a docs/evidencias/
 
+# 5.1 Despliegue completo
+
+Con las vms recien creadas, en este orden. Cada uno depende del anterior:
+
+```bash
+ansible-playbook playbooks/01-hardening-base.yml -e ansible_port=22   # el -e solo la primera vez
+ansible-playbook playbooks/04-identidad.yml
+ansible-playbook playbooks/06-keycloak.yml
+ansible-playbook playbooks/07-keycloak-realm.yml
+```
+
+- **01**: hardening de las 9 vms, incluye el dns recursivo (dns01)
+- **04**: freeipa (servidor y clientes), usuarios, grupos, hbac, sudo y la cuenta de servicio de keycloak
+- **06**: keycloak (java, postgresql, certificado de la ca de freeipa)
+- **07**: realm cdg, federacion con freeipa, roles y totp
+
+Los playbooks 02, 03 y 05 son operaciones puntuales, no forman parte del despliegue (seccion 10)
+
+**Antes del 04, 06 y 07** tienen que existir los secretos (se crean a mano una sola vez, ver 2.2) y las
+versiones de keycloak y java con su checksum en `inventory/host_vars/kc01/keycloak.yml`:
+
+```bash
+# keycloak: el hash sale de la descarga oficial
+curl -fsSL https://github.com/keycloak/keycloak/releases/download/<version>/keycloak-<version>.tar.gz | sha256sum
+# java (temurin): adoptium publica el hash junto al archivo
+curl -fsSL <url-del-tarball>.sha256.txt
+```
+
+Comprobar que no falta ningun secreto (sin salida = estan todos):
+
+```bash
+for v in ipa_dm_password ipa_admin_password ipa_pwd_adm_infra ipa_pwd_op_soc ipa_cuenta_keycloak_password; do
+  ansible ipa01 -m debug -a "var=$v" | grep -q "NOT DEFINED" && echo "FALTA: $v"
+done
+for v in keycloak_db_password keycloak_bootstrap_admin_password; do
+  ansible kc01 -m debug -a "var=$v" | grep -q "NOT DEFINED" && echo "FALTA: $v"
+done
+```
+
+La segunda corrida de cada playbook tiene que dar changed=0. La unica excepcion es la primera del 07:
+muestra dos changed en "Crear el realm" a proposito (docs/adr/ADR-019)
+
+# 5.2 Verificar cada etapa
+
+```bash
+# dns y identidad
+ansible srv01 -m shell -a "getent ahostsv4 kc01.lab.cdg.uy | head -1"     # 10.10.10.12
+ansible ipa01 -b -a "ipactl status"
+ansible ipa_clientes -a "getent passwd admin"
+
+# keycloak, desde otra vm (desde kc01 mismo no se prueba el firewall)
+ansible srv01 -m shell -a "curl -m 10 -s -o /dev/null -w '%{http_code}\n' https://sso.lab.cdg.uy/realms/cdg/.well-known/openid-configuration"   # 200
+```
+
+Siempre `-m 10` en los curl, si el firewall descarta el paquete el comando queda colgado
+
 ---
 
 ## 6. no olvidarse
@@ -238,15 +362,36 @@ ssh-keygen -f ~/.ssh/known_hosts -R <ip>
   no tienen salida ni hora. Y nunca guardar su estado, siempre apagado completo, sino
   vuelve con la hora vieja y se la pasa a todas
 - **Backup del router**: cada vez que se toca una regla o un alias, exportar y commitear
+- **SSH**: puerto 7664. El 22 solo desde la red nat (vagrant) y la estacion del admin. Entre vms no se
+  puede hacer ssh, solo desde la estacion del admin y bastion01 (docs/adr/ADR-009)
+- **Encendido diario**: con VBoxManage, no con `vagrant up` ni `vagrant reload` sobre maquinas ya
+  hardenizadas, sshd las penaliza y vagrant se queda esperando (docs/adr/ADR-009)
+- **Secretos nuevos**: se crean a mano una vez y se commitean cifrados. Uno olvidado se descubre al
+  desplegar (docs/adr/ADR-008)
+- **Dns**: las vms resuelven por ipa01, que reenvia a dns01. Si ipa01 cae no resuelven nombres, pero
+  siguen entrando por ip
+- **Java y keycloak no se actualizan con apt**: subir la version y el checksum en keycloak.yml y volver a
+  correr el 06 (docs/adr/ADR-012)
+- **Un puerto de servicio que cambia**: cambiar tambien la regla del firewall local y probar desde otro
+  host, desde el mismo host no se nota (docs/adr/ADR-010)
+- **Totp**: cada vez que se recrea el realm de keycloak se pierden los totp registrados, hay que
+  enrolar de nuevo
+
 
 ---
 
 ## 7. Orden de los roles
 
-1. `base` - hora, ruta por defecto, resolucion de nombres **(quitar resolucion de nombres cuando pongamos el server dns)**
+1. `base` - hora, ruta por defecto, resolucion de nombres **(resolucion minima: solo el propio host e ipa01, el resto lo resuelve el dns de freeipa)**
 2. `firewall_nftables` - firewall local
 3. `ssh_hardening` - endurecimiento de SSH
 4. `auditd` - auditoria del sistema con reglas mapeadas a MITRE ATT&CK
+5. `sysctl_hardening` - parametros del kernel
+6. `password_policy` - politica de contrasenas de las cuentas locales
+7. `dns_recursivo` - unbound con dnssec, solo en dns01
+
+Despues, en el 04: `freeipa_server`, `freeipa_client` y `freeipa_dominio`, en ese orden. En el 06:
+`keycloak`. En el 07: `keycloak_realm`.
 
 Si se aplica el firewall antes que base, el host queda aislado: la ruta todavia apunta
 al NAT y el firewall bloquea esa interfaz.
@@ -257,9 +402,79 @@ al NAT y el firewall bloquea esa interfaz.
 
 ```
 ansible/          playbooks, roles e inventario
+ansible/scripts/  rotacion de contrasenas (root de cada host, admin de freeipa)
 docs/adr/         decisiones de arquitectura y por que se tomaron
 docs/evidencias/  salidas de comandos que respaldan el informe
 firewall/opnsense/ backup de la configuracion del firewall
 vagrant/          Vagrantfile y config.yaml
 gpg/              claves publicas nuestras
 ```
+
+---
+
+## 9. Accesos y usuarios
+
+```
+adm.infra   grp-adm-infra   ssh a todos los hosts, sudo con su contrasena
+op.soc      grp-op-soc      ssh solo a wazuh01, auto01 y gvm01, sin sudo
+```
+
+Los dos grupos son de freeipa y de ahi salen tambien los roles de keycloak.
+Las contrasenas iniciales estan en Vault (ver 2.2): `ipa_pwd_adm_infra` e `ipa_pwd_op_soc`
+
+**SSH de los usuarios del dominio**: con contrasena, sin clave (las cuentas locales como vagrant siguen
+solo con clave). Desde la estacion del admin:
+
+```bash
+ssh -p 7664 -o PubkeyAuthentication=no adm.infra@10.10.10.21
+```
+
+**Keycloak desde Windows**
+
+1. Agregar `10.10.10.12 sso.lab.cdg.uy` a `C:\Windows\System32\drivers\etc\hosts`
+2. Traer la ca de freeipa a WSL y copiarla a Windows:
+
+```bash
+ansible kc01 -b -m fetch -a "src=/etc/ipa/ca.crt dest=/tmp/ipa-ca.crt flat=yes"
+```
+
+3. Importarla como entidad raiz de confianza, en PowerShell:
+
+```
+Import-Certificate -FilePath "$env:USERPROFILE\Downloads\ipa-ca.crt" -CertStoreLocation Cert:\CurrentUser\Root
+```
+
+Firefox usa su propio almacen: Ajustes, Certificados, Autoridades, Importar. Despues de la defensa
+conviene sacar la ca
+
+4. Abrir `https://sso.lab.cdg.uy/realms/cdg/account/`, ingresar con el usuario y escanear el QR con la
+   app de autenticacion. Es el primer ingreso de cada usuario, despues pide el codigo
+
+El administrador de keycloak (`kcadmin`) es temporal, su contrasena es `keycloak_bootstrap_admin_password`.
+Pendiente reemplazarlo por cuentas permanentes
+
+---
+
+## 10. Operaciones
+
+**Rotar contrasenas**
+
+- Root de un host: `scripts/rotar-root.sh` genera la nueva y el playbook 02 la aplica (ver el encabezado de cada uno)
+- `admin` de freeipa, desde la carpeta ansible. La del directory manager no se rota:
+
+```bash
+./scripts/rotar-admin-ipa.sh
+ansible-playbook playbooks/05-rotar-ipa-admin.yml
+git add inventory/host_vars/ipa01/ipa_admin_password.yml
+```
+
+**Actualizar paquetes**: `ansible-playbook playbooks/03-actualizaciones.yml`. Reinicia las vms que lo
+necesiten y hay que correrlo antes de greenbone. No actualiza java ni keycloak
+
+**Recrear las vms**
+
+1. `vagrant destroy` de las 9 desde el directorio de vagrant (rtr01 no se toca)
+2. Borrar sus entradas de known_hosts (seccion 6)
+3. `vagrant up`
+4. Seccion 5.1. Los secretos y los checksums ya estan en el repo, no se vuelven a crear. Los totp de
+   keycloak si se pierden
