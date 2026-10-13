@@ -133,7 +133,7 @@
 
 - name: Aplicar los cambios pendientes
   ansible.builtin.meta: flush_handlers
-  tags: [wazuh] 
+  tags: [wazuh]
 
 - name: Comprobar que el registro exige contrasena
   ansible.builtin.command:
@@ -142,6 +142,76 @@
   changed_when: false
   failed_when: wazuh_use_password.stdout | trim != '1'
   tags: [wazuh, verificacion]
+
+# Grupos de agentes
+
+- name: Comprobar que existen los grupos de agentes
+  ansible.builtin.stat:
+    path: "/var/ossec/etc/shared/{{ item }}"
+  loop: "{{ wazuh_grupos }}"
+  register: wazuh_grupos_existentes
+  tags: [wazuh, grupos]
+
+- name: Crear los grupos de agentes
+  ansible.builtin.command:
+    cmd: "/var/ossec/bin/agent_groups -a -g {{ item.item }} -q"
+  loop: "{{ wazuh_grupos_existentes.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not item.stat.exists
+  tags: [wazuh, grupos]
+
+# Reglas propias
+
+- name: Desplegar los decodificadores propios
+  ansible.builtin.copy:
+    src: cdg_decoders.xml
+    dest: /var/ossec/etc/decoders/cdg_decoders.xml
+    owner: root
+    group: wazuh
+    mode: "0660"
+  register: wazuh_decodificadores
+  tags: [wazuh, reglas]
+
+- name: Desplegar las reglas propias
+  ansible.builtin.copy:
+    src: cdg_rules.xml
+    dest: /var/ossec/etc/rules/cdg_rules.xml
+    owner: root
+    group: wazuh
+    mode: "0660"
+  register: wazuh_reglas
+  tags: [wazuh, reglas]
+
+- name: Validar decodificadores y reglas
+  ansible.builtin.command:
+    cmd: /var/ossec/bin/wazuh-analysisd -t
+  changed_when: false
+  tags: [wazuh, reglas]
+
+- name: Reiniciar el manager para cargar los cambios
+  ansible.builtin.systemd:
+    name: wazuh-manager
+    state: restarted
+  when: wazuh_decodificadores.changed or wazuh_reglas.changed
+  tags: [wazuh, reglas]
+
+# Fuentes de log por grupo
+
+- name: Desplegar la configuracion del grupo freeipa
+  ansible.builtin.copy:
+    src: agent-freeipa.conf
+    dest: /var/ossec/etc/shared/freeipa/agent.conf
+    owner: wazuh
+    group: wazuh
+    mode: "0660"
+  tags: [wazuh, reglas]
+
+- name: Validar la configuracion centralizada de los agentes
+  ansible.builtin.command:
+    cmd: /var/ossec/bin/verify-agent-conf
+  changed_when: false
+  tags: [wazuh, reglas]
 
 #  Verificacion
 

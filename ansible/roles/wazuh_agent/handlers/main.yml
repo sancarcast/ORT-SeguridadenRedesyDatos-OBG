@@ -1,0 +1,6 @@
+---
+- name: reiniciar wazuh-agent
+  ansible.builtin.systemd:
+    name: wazuh-agent
+    state: restarted
+  listen: wazuh agente configuracion cambiada

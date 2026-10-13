@@ -1,0 +1,171 @@
+---
+# ==================
+#  Rol wazuh_agent 
+# ==================
+
+- name: Comprobar que esta definido el checksum de la clave del repositorio
+  ansible.builtin.assert:
+    that:
+      - wazuh_clave_sha256 | length == 64
+    fail_msg: >-
+      Falta wazuh_clave_sha256 en inventory/group_vars/all.yml. Calcularlo una vez:
+      curl -fsSL {{ wazuh_clave_url }} | sha256sum
+  tags: [wazuh-agente]
+
+#  Version del manager
+
+- name: Leer la version instalada en el manager
+  ansible.builtin.command:
+    cmd: dpkg-query -W -f='${Version}' wazuh-manager
+  delegate_to: wazuh01
+  run_once: true
+  register: wazuh_ver_manager
+  changed_when: false
+  tags: [wazuh-agente]
+
+- name: Fijar la version del agente
+  ansible.builtin.set_fact:
+    wazuh_version: "{{ wazuh_ver_manager.stdout | trim }}"
+  tags: [wazuh-agente]
+
+#  Repositorio y paquete
+
+- name: Instalar el agente en Debian
+  when: ansible_os_family == "Debian"
+  tags: [wazuh-agente, paquetes]
+  block:
+    - name: Instalar la clave del repositorio
+      ansible.builtin.get_url:
+        url: "{{ wazuh_clave_url }}"
+        dest: /usr/share/keyrings/wazuh.asc
+        checksum: "sha256:{{ wazuh_clave_sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Agregar el repositorio
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/usr/share/keyrings/wazuh.asc] https://packages.wazuh.com/4.x/apt/ stable main"
+        filename: wazuh
+        state: present
+        update_cache: true
+
+    - name: Instalar el agente con la version del manager
+      ansible.builtin.apt:
+        name: "wazuh-agent={{ wazuh_version }}"
+        state: present
+        allow_change_held_packages: true
+        lock_timeout: 300
+
+    - name: Retener el paquete
+      ansible.builtin.dpkg_selections:
+        name: wazuh-agent
+        selection: hold
+
+- name: Instalar el agente en AlmaLinux
+  when: ansible_os_family == "RedHat"
+  tags: [wazuh-agente, paquetes]
+  block:
+    - name: Instalar la clave del repositorio
+      ansible.builtin.get_url:
+        url: "{{ wazuh_clave_url }}"
+        dest: /etc/pki/rpm-gpg/GPG-KEY-WAZUH
+        checksum: "sha256:{{ wazuh_clave_sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Importar la clave
+      ansible.builtin.rpm_key:
+        key: /etc/pki/rpm-gpg/GPG-KEY-WAZUH
+        state: present
+
+    - name: Agregar el repositorio, excluyendo el agente de las actualizaciones
+      ansible.builtin.yum_repository:
+        name: wazuh
+        description: Wazuh
+        baseurl: https://packages.wazuh.com/4.x/yum/
+        gpgcheck: true
+        gpgkey: file:///etc/pki/rpm-gpg/GPG-KEY-WAZUH
+        enabled: true
+        exclude: [wazuh-agent]
+
+    - name: Instalar el agente con la version del manager
+      ansible.builtin.dnf:
+        name: "wazuh-agent-{{ wazuh_version }}"
+        state: present
+        disable_excludes: wazuh
+
+#  Conexion y enrolamiento
+
+- name: Definir la contrasena de registro
+  ansible.builtin.copy:
+    content: "{{ hostvars['wazuh01'].wazuh_registro_password }}\n"
+    dest: /var/ossec/etc/authd.pass
+    owner: root
+    group: wazuh
+    mode: "0640"
+  no_log: true
+  tags: [wazuh-agente]
+
+- name: Apuntar el agente al manager
+  ansible.builtin.replace:
+    path: /var/ossec/etc/ossec.conf
+    regexp: '(<server>\s*<address>)[^<]*(</address>)'
+    replace: '\g<1>{{ wazuh_manager_direccion }}\g<2>'
+  notify: wazuh agente configuracion cambiada
+  tags: [wazuh-agente]
+
+- name: Comprobar si el agente ya esta enrolado
+  ansible.builtin.stat:
+    path: /var/ossec/etc/client.keys
+  register: wazuh_claves
+  tags: [wazuh-agente]
+
+- name: Enrolar el agente en el manager
+  ansible.builtin.command:
+    argv:
+      - /var/ossec/bin/agent-auth
+      - -m
+      - "{{ wazuh_manager_direccion }}"
+      - -A
+      - "{{ wazuh_agente_nombre }}"
+      - -G
+      - "{{ wazuh_agente_grupos | join(',') }}"
+  when: not wazuh_claves.stat.exists or wazuh_claves.stat.size == 0
+  throttle: 1
+  tags: [wazuh-agente]
+
+- name: Habilitar y arrancar el agente
+  ansible.builtin.systemd:
+    name: wazuh-agent
+    enabled: true
+    state: started
+  tags: [wazuh-agente]
+
+- name: Aplicar los cambios pendientes
+  ansible.builtin.meta: flush_handlers
+  tags: [wazuh-agente]
+
+#  Verificacion
+
+- name: Esperar a que el agente se conecte al manager
+  ansible.builtin.command:
+    cmd: grep -c "Connected to the server" /var/ossec/logs/ossec.log
+  register: wazuh_conexion
+  until: wazuh_conexion.stdout | trim | int > 0
+  retries: 12
+  delay: 5
+  changed_when: false
+  failed_when: false
+  tags: [wazuh-agente, verificacion]
+
+- name: Comprobar la conexion
+  ansible.builtin.assert:
+    that:
+      - wazuh_conexion.stdout | trim | int > 0
+    fail_msg: >-
+      El agente de {{ inventory_hostname }} no se conecto a {{ wazuh_manager_direccion }}.
+      Revisar /var/ossec/logs/ossec.log y que el puerto 1514 este abierto desde gestion.
+    success_msg: "{{ inventory_hostname }}: agente conectado a {{ wazuh_manager_direccion }}"
+  tags: [wazuh-agente, verificacion]

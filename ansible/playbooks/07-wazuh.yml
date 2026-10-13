@@ -11,3 +11,39 @@
   roles:
     - role: wazuh_server
       tags: [wazuh]
+
+
+- name: Wazuh, agentes
+  hosts: all:!wazuh01
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: wazuh_agent
+      tags: [wazuh-agente]
+
+- name: Wazuh, verificar los agentes desde el manager
+  hosts: wazuh01
+  become: true
+  gather_facts: false
+  tags: [wazuh-agente, verificacion]
+
+  tasks:
+    - name: Contar los agentes activos
+      ansible.builtin.command:
+        cmd: /var/ossec/bin/agent_control -l
+      register: wazuh_agentes
+      until: wazuh_agentes.stdout_lines | select('search', 'Active') | list | length == groups['all'] | length
+      retries: 12
+      delay: 10
+      changed_when: false
+      failed_when: false
+
+    - name: Comprobar que todos estan activos
+      ansible.builtin.assert:
+        that:
+          - wazuh_agentes.stdout_lines | select('search', 'Active') | list | length == groups['all'] | length
+        fail_msg: >-
+          Se esperaban {{ groups['all'] | length }} agentes activos (el manager cuenta como el 000)
+          y el manager lista: {{ wazuh_agentes.stdout_lines | select('search', 'ID:') | list }}
+        success_msg: "{{ groups['all'] | length }} agentes activos, el manager incluido"

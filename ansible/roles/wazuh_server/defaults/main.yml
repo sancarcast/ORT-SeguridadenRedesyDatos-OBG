@@ -13,3 +13,6 @@ wazuh_install_dir: /root
 
 # Aborto si host no cumple el minimo de hardware
 wazuh_ignorar_requisitos: false
+
+# Grupos de agentes
+wazuh_grupos: "{{ ['linux-comun'] + (wazuh_grupos_extra.values() | flatten | unique | list) }}"

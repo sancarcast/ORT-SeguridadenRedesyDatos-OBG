@@ -1,0 +1,45 @@
+<!--
+  Decodificadores propios del proyecto
+-->
+
+<!--
+  Eventos de Keycloak
+-->
+<decoder name="cdg-keycloak">
+  <program_name>kc.sh</program_name>
+  <prematch>org.keycloak.events</prematch>
+</decoder>
+
+<decoder name="cdg-keycloak-error">
+  <parent>cdg-keycloak</parent>
+  <prematch>error="</prematch>
+  <regex type="pcre2">type="(\w+)", realmId="[^"]*", realmName="([^"]*)", clientId="([^"]*)", userId="([^"]*)", (?:sessionId="[^"]*", )?ipAddress="([^"]*)", error="([^"]*)"(?:.*?username="([^"]*)")?</regex>
+  <order>keycloak.type, keycloak.realm, keycloak.client_id, keycloak.user_id, srcip, keycloak.error, dstuser</order>
+</decoder>
+
+<decoder name="cdg-keycloak-usuario">
+  <parent>cdg-keycloak</parent>
+  <prematch>username="</prematch>
+  <regex type="pcre2">type="(\w+)", realmId="[^"]*", realmName="([^"]*)", clientId="([^"]*)", userId="([^"]*)", (?:sessionId="[^"]*", )?ipAddress="([^"]*)".*?username="([^"]*)"</regex>
+  <order>keycloak.type, keycloak.realm, keycloak.client_id, keycloak.user_id, srcip, dstuser</order>
+</decoder>
+
+<decoder name="cdg-keycloak-base">
+  <parent>cdg-keycloak</parent>
+  <prematch>type="</prematch>
+  <regex type="pcre2">type="(\w+)", realmId="[^"]*", realmName="([^"]*)", clientId="([^"]*)", userId="([^"]*)", (?:sessionId="[^"]*", )?ipAddress="([^"]*)"</regex>
+  <order>keycloak.type, keycloak.realm, keycloak.client_id, keycloak.user_id, srcip</order>
+</decoder>
+
+<!--
+  Kerberos
+-->
+<decoder name="cdg-krb5kdc">
+  <prematch>AS_REQ</prematch>
+</decoder>
+
+<decoder name="cdg-krb5kdc-campos">
+  <parent>cdg-krb5kdc</parent>
+  <regex type="pcre2">AS_REQ \(.*?\) (\d+\.\d+\.\d+\.\d+): ([A-Z_]+): (?:.*?, )?([^\s,]+)@(\S+) for </regex>
+  <order>srcip, krb.resultado, dstuser, krb.realm</order>
+</decoder>

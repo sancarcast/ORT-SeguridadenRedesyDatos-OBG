@@ -1,0 +1,14 @@
+---
+# Rol wazuh_agent para todas excepto wazuh01
+
+# Repositorio oficial de Wazuh
+wazuh_clave_url: "https://packages.wazuh.com/key/GPG-KEY-WAZUH"
+wazuh_clave_sha256: ""
+
+# agentes conectan por red de gestion
+wazuh_manager_direccion: "{{ hostvars['wazuh01'].ansible_host }}"
+
+# Grupos de agentes
+wazuh_agente_grupos: "{{ ['linux-comun'] + (wazuh_grupos_extra.get(inventory_hostname, [])) }}"
+
+wazuh_agente_nombre: "{{ inventory_hostname }}"
