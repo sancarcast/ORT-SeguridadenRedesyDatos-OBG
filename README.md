@@ -143,7 +143,7 @@ ipa01       app    10.10.10.11   10.10.30.11   freeipa (ldap, kerberos, ca, dns)
 kc01        app    10.10.10.12   10.10.30.12   keycloak
 srv01       app    10.10.10.21   10.10.30.21   servidor de ejemplo
 srv02       app    10.10.10.22   10.10.30.22   servidor de ejemplo
-wazuh01     soc    10.10.10.31   10.10.20.11   siem (pendiente)
+wazuh01     soc    10.10.10.31   10.10.20.11   siem (wazuh todo en uno)
 auto01      soc    10.10.10.32   10.10.20.12   automatizacion, n8n, ia (pendiente)
 gvm01       soc    10.10.10.33   10.10.20.13   greenbone (pendiente)
 nb01        dmz    10.10.10.41   10.10.40.11   netbird (pendiente)
@@ -163,8 +163,10 @@ Estado:
 
 ```
 hecho:      hardening de las 9 vms, dns de tres saltos, freeipa (usuarios, hbac, sudo),
-            keycloak (realm cdg federado con freeipa, totp, roles en el token)
-pendiente:  wazuh, vpn (netbird) y bastion (jumpserver), casos de uso y respuestas activas,
+            keycloak (realm cdg federado con freeipa, totp, roles en el token),
+            wazuh (servidor, agentes en todas las vms, eventos de login de ssh, keycloak,
+            kerberos y nftables en el dashboard)
+pendiente:  vpn (netbird) y bastion (jumpserver), casos de uso y respuestas activas,
             threat intel, greenbone, congelamiento y redespliegue desde cero
 ```
 
@@ -291,13 +293,14 @@ Con las vms recien creadas, en este orden. Cada uno depende del anterior:
 ansible-playbook playbooks/01-hardening-base.yml -e ansible_port=22   # el -e solo la primera vez
 ansible-playbook playbooks/04-identidad.yml
 ansible-playbook playbooks/06-keycloak.yml
-ansible-playbook playbooks/07-keycloak-realm.yml
+ansible-playbook playbooks/07-wazuh.yml
 ```
 
 - **01**: hardening de las 9 vms, incluye el dns recursivo (dns01)
 - **04**: freeipa (servidor y clientes), usuarios, grupos, hbac, sudo y la cuenta de servicio de keycloak
-- **06**: keycloak (java, postgresql, certificado de la ca de freeipa)
-- **07**: realm cdg, federacion con freeipa, roles y totp
+- **06**: keycloak (java, postgresql, certificado de la ca de freeipa) y el realm cdg: federacion con freeipa, roles y totp
+- **07**: wazuh (servidor todo en uno, agentes en las demas vms y verificacion desde el manager). La
+  instalacion del servidor tarda unos 10 minutos, no cortarla
 
 Los playbooks 02, 03 y 05 son operaciones puntuales, no forman parte del despliegue (seccion 10)
 
@@ -309,7 +312,13 @@ versiones de keycloak y java con su checksum en `inventory/host_vars/kc01/keyclo
 curl -fsSL https://github.com/keycloak/keycloak/releases/download/<version>/keycloak-<version>.tar.gz | sha256sum
 # java (temurin): adoptium publica el hash junto al archivo
 curl -fsSL <url-del-tarball>.sha256.txt
+# wazuh: asistente de instalacion (serie 4.14) y clave del repositorio
+curl -fsSL https://packages.wazuh.com/4.14/wazuh-install.sh | sha256sum
+curl -fsSL https://packages.wazuh.com/key/GPG-KEY-WAZUH | sha256sum
 ```
+
+Los de wazuh van en `inventory/host_vars/wazuh01/wazuh.yml` (wazuh_install_sha256) y en
+`inventory/group_vars/all.yml` (wazuh_clave_sha256, junto con wazuh_grupos_extra)
 
 Comprobar que no falta ningun secreto (sin salida = estan todos):
 
@@ -320,9 +329,10 @@ done
 for v in keycloak_db_password keycloak_bootstrap_admin_password; do
   ansible kc01 -m debug -a "var=$v" | grep -q "NOT DEFINED" && echo "FALTA: $v"
 done
+ansible wazuh01 -m debug -a "var=wazuh_registro_password" | grep -q "NOT DEFINED" && echo "FALTA: wazuh_registro_password"
 ```
 
-La segunda corrida de cada playbook tiene que dar changed=0. La unica excepcion es la primera del 07:
+La segunda corrida de cada playbook tiene que dar changed=0. La unica excepcion es la primera del 06:
 muestra dos changed en "Crear el realm" a proposito (docs/adr/ADR-019)
 
 # 5.2 Verificar cada etapa
@@ -337,7 +347,19 @@ ansible ipa_clientes -a "getent passwd admin"
 ansible srv01 -m shell -a "curl -m 10 -s -o /dev/null -w '%{http_code}\n' https://sso.lab.cdg.uy/realms/cdg/.well-known/openid-configuration"   # 200
 ```
 
+```bash
+# wazuh: los 10 agentes Active, el 000 (manager) incluido
+ansible wazuh01 -b -m shell -a "/var/ossec/bin/agent_control -l"
+
+# puertos de wazuh01 desde otra vm: abiertos 1514 1515 443, cerrados 55000 9200
+for p in 1514 1515 443 55000 9200; do ansible srv01 -m shell -a "timeout 5 bash -c '</dev/tcp/10.10.10.31/$p' && echo $p abierto || echo $p cerrado"; done
+```
+
 Siempre `-m 10` en los curl, si el firewall descarta el paquete el comando queda colgado
+
+Reglas y decodificadores propios de wazuh: en wazuh01, `sudo /var/ossec/bin/wazuh-logtest` y pegar una
+linea real del journal. Si un evento no tiene regla que lo convierta en alerta no aparece en el
+dashboard, y el fallo es silencioso
 
 ---
 
@@ -376,6 +398,15 @@ ssh-keygen -f ~/.ssh/known_hosts -R <ip>
   host, desde el mismo host no se nota (docs/adr/ADR-010)
 - **Totp**: cada vez que se recrea el realm de keycloak se pierden los totp registrados, hay que
   enrolar de nuevo
+- **Wazuh, instalacion**: el asistente tarda unos 10 minutos en VirtualBox y los ASYNC POLL con
+  finished=False son normales. Cortar ansible no mata el proceso remoto (docs/adr/ADR-020)
+- **Wazuh, agentes**: misma version que el manager y se enrolan en serie. Si el manager lista uno como
+  Unknown se reenrola: `manage_agents -r <id>` en wazuh01, vaciar `/var/ossec/etc/client.keys` en el
+  agente y correr el 07 con `--tags wazuh-agente`
+- **Wazuh, reglas propias**: se validan con `wazuh-analysisd -t` antes de reiniciar el manager. Probar
+  siempre con wazuh-logtest y una linea real (docs/adr/ADR-020)
+- **Wazuh, contrasenas**: las del indexador y la api las genera el asistente y estan en
+  `/root/wazuh-install-files.tar` de wazuh01, no en Vault
 
 
 ---
@@ -391,7 +422,7 @@ ssh-keygen -f ~/.ssh/known_hosts -R <ip>
 7. `dns_recursivo` - unbound con dnssec, solo en dns01
 
 Despues, en el 04: `freeipa_server`, `freeipa_client` y `freeipa_dominio`, en ese orden. En el 06:
-`keycloak`. En el 07: `keycloak_realm`.
+`keycloak` y `keycloak_realm`. En el 07: `wazuh_server` y `wazuh_agent`.
 
 Si se aplica el firewall antes que base, el host queda aislado: la ruta todavia apunta
 al NAT y el firewall bloquea esa interfaz.
@@ -453,6 +484,19 @@ conviene sacar la ca
 El administrador de keycloak (`kcadmin`) es temporal, su contrasena es `keycloak_bootstrap_admin_password`.
 Pendiente reemplazarlo por cuentas permanentes
 
+**Wazuh desde Windows**
+
+1. Agregar `10.10.10.31 wazuh01.lab.cdg.uy` al mismo archivo hosts
+2. Abrir `https://wazuh01.lab.cdg.uy`. El certificado es autofirmado, el navegador avisa
+3. Usuario `admin`. La contrasena la genera el asistente de instalacion:
+
+```bash
+ansible wazuh01 -b -m shell -a "tar -O -xf /root/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt | grep -A1 \"indexer_username: 'admin'\""
+```
+
+Despues limpiar la pantalla y el historial. Los eventos de login estan en Threat Hunting, Events:
+`rule.id: (100101 OR 100102 OR 100201 OR 100202)` (keycloak y kerberos); sshd son las reglas 5715 y 5716
+
 ---
 
 ## 10. Operaciones
@@ -469,7 +513,11 @@ git add inventory/host_vars/ipa01/ipa_admin_password.yml
 ```
 
 **Actualizar paquetes**: `ansible-playbook playbooks/03-actualizaciones.yml`. Reinicia las vms que lo
-necesiten y hay que correrlo antes de greenbone. No actualiza java ni keycloak
+necesiten y hay que correrlo antes de greenbone. No actualiza java, keycloak ni los agentes de wazuh
+
+**Wazuh**: para subir de version, primero el manager y despues los agentes (el rol toma la version del
+manager; en los agentes el paquete esta retenido y el 03 no los toca). El manager y el indexador no
+estan retenidos, ver docs/adr/ADR-012
 
 **Recrear las vms**
 
