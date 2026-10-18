@@ -42,6 +42,9 @@ sysctl_parametros_archivos:
   # Impide que un programa con setuid genere volcados de memoria
   fs.suid_dumpable: 0
 
+# Reenvio de paquetes Docker
+syssctl_reenvio: 0
+
 # --- Red ---
 sysctl_parametros_red:
   # No se aceptan redirecciones ICMP
@@ -63,7 +66,7 @@ sysctl_parametros_red:
   net.ipv6.conf.default.accept_source_route: 0
 
   # Estos hosts no reenvian trafico
-  net.ipv4.ip_forward: 0
+  net.ipv4.ip_forward: "{{ sysctl_reenvio | default(0) }}"
   net.ipv4.conf.all.mc_forwarding: 0
 
   # Registra paquetes con direcciones de origen imposibles

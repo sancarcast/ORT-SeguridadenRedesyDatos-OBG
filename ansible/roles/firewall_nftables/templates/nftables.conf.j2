@@ -2,7 +2,13 @@
 #
 # Ruleset de nftables - gestionado por Ansible (rol firewall_nftables)
 
+{% if firewall_docker %}
+# Host con Docker no se vacia todo el ruleset para evitar borrar las tablas de Docker
+table inet filter
+delete table inet filter
+{% else %}
 flush ruleset
+{% endif %}
 
 table inet filter {
 
@@ -67,6 +73,18 @@ table inet filter {
     # =========================================================
     chain forward {
         type filter hook forward priority filter; policy drop;
+{% if firewall_docker %}
+        # Los puertos publicados Docker se traducen antes de llegar al filtro
+        ct state established,related accept comment "contenedores: conexiones ya establecidas"
+        ct state invalid drop comment "contenedores: estado invalido"
+        ip saddr { {{ firewall_docker_subredes | join(', ') }} } accept comment "contenedores: salida y trafico entre ellos"
+{% for regla in firewall_docker_publicados %}
+{% for red in regla.origen | default(firewall_redes_maqueta) %}
+        ip saddr {{ red }} ip daddr { {{ firewall_docker_subredes | join(', ') }} } meta l4proto {{ regla.protocolo | default('tcp') }} ct original proto-dst { {{ regla.puertos | join(', ') }} } ct status dnat accept comment "{{ regla.descripcion }}"
+{% endfor %}
+{% endfor %}
+
+{% endif %}
 {% if firewall_log_descartes %}
         limit rate {{ firewall_log_limite }} log prefix "nft-reenvio-descartado: " level info
 {% endif %}

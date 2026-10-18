@@ -3,6 +3,9 @@
 #  Rol keycloak_realm
 # ====================
 
+- name: Administradores permanentes
+  ansible.builtin.import_tasks: administradores.yml
+
 - name: Configurar el realm
   tags: [keycloak-realm]
   module_defaults:
@@ -11,7 +14,7 @@
       auth_realm: master
       auth_client_id: admin-cli
       auth_username: "{{ kcr_admin_usuario }}"
-      auth_password: "{{ keycloak_bootstrap_admin_password }}"
+      auth_password: "{{ keycloak_ansible_password }}"
       validate_certs: true
   block:
 
@@ -115,7 +118,7 @@
           client_id: admin-cli
           grant_type: password
           username: "{{ kcr_admin_usuario }}"
-          password: "{{ keycloak_bootstrap_admin_password }}"
+          password: "{{ keycloak_ansible_password }}"
         return_content: true
       register: kcr_token
       no_log: true

@@ -1,0 +1,13 @@
+---
+# =============================================================
+#  Docker para nb01 y bastion01
+# =============================================================
+
+- name: Docker Engine
+  hosts: bastion01:nb01
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: docker_host
+      tags: [docker]

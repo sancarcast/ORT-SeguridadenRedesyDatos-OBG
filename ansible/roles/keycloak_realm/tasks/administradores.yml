@@ -1,0 +1,140 @@
+---
+# ==============================================
+#  Administradores permanentes del realm master
+# ==============================================
+
+- name: Probar si la cuenta temporal de arranque existe
+  ansible.builtin.uri:
+    url: "{{ kcr_url }}/realms/master/protocol/openid-connect/token"
+    method: POST
+    body_format: form-urlencoded
+    body:
+      client_id: admin-cli
+      grant_type: password
+      username: "{{ kcr_arranque_usuario }}"
+      password: "{{ keycloak_bootstrap_admin_password }}"
+    status_code: [200, 400, 401]
+  register: kcr_arranque
+  no_log: true
+  tags: [keycloak-realm, keycloak-admins]
+
+- name: Reemplazar la cuenta temporal por cuentas permanentes
+  when: kcr_arranque.status == 200
+  tags: [keycloak-realm, keycloak-admins]
+  block:
+
+    - name: Crear las cuentas permanentes con la cuenta temporal
+      module_defaults:
+        group/community.general.keycloak:
+          auth_keycloak_url: "{{ kcr_url }}"
+          auth_realm: master
+          auth_client_id: admin-cli
+          auth_username: "{{ kcr_arranque_usuario }}"
+          auth_password: "{{ keycloak_bootstrap_admin_password }}"
+          validate_certs: true
+      block:
+
+        - name: Crear la cuenta de automatizacion
+          community.general.keycloak_user:
+            realm: master
+            username: "{{ kcr_admin_usuario }}"
+            enabled: true
+            credentials:
+              - type: password
+                value: "{{ keycloak_ansible_password }}"
+                temporary: false
+            state: present
+          no_log: true
+
+        - name: Crear las cuentas personales
+          community.general.keycloak_user:
+            realm: master
+            username: "{{ item.usuario }}"
+            first_name: "{{ item.nombre }}"
+            last_name: "{{ item.apellido }}"
+            enabled: true
+            credentials:
+              - type: password
+                value: "{{ item.password }}"
+                temporary: true
+            required_actions:
+              - CONFIGURE_TOTP
+            state: present
+          loop: "{{ kcr_administradores }}"
+          loop_control:
+            label: "{{ item.usuario }}"
+          no_log: true
+
+    # token
+    - name: Obtener un token con la cuenta temporal
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/realms/master/protocol/openid-connect/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          client_id: admin-cli
+          grant_type: password
+          username: "{{ kcr_arranque_usuario }}"
+          password: "{{ keycloak_bootstrap_admin_password }}"
+        return_content: true
+      register: kcr_token_arranque
+      no_log: true
+
+    - name: Leer el rol admin del realm master
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/admin/realms/master/roles/admin"
+        headers:
+          Authorization: "Bearer {{ kcr_token_arranque.json.access_token }}"
+        return_content: true
+      register: kcr_rol_admin
+
+    - name: Buscar las cuentas nuevas
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/admin/realms/master/users?username={{ item }}&exact=true"
+        headers:
+          Authorization: "Bearer {{ kcr_token_arranque.json.access_token }}"
+        return_content: true
+      loop: "{{ [kcr_admin_usuario] + (kcr_administradores | map(attribute='usuario') | list) }}"
+      register: kcr_cuentas_nuevas
+
+    - name: Dar el rol admin a las cuentas nuevas
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/admin/realms/master/users/{{ item.json[0].id }}/role-mappings/realm"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ kcr_token_arranque.json.access_token }}"
+        body_format: json
+        body: "{{ [kcr_rol_admin.json] }}"
+        status_code: 204
+      loop: "{{ kcr_cuentas_nuevas.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # Se elimina con la cuenta de automatizacion
+    - name: Eliminar la cuenta temporal
+      community.general.keycloak_user:
+        auth_keycloak_url: "{{ kcr_url }}"
+        auth_realm: master
+        auth_client_id: admin-cli
+        auth_username: "{{ kcr_admin_usuario }}"
+        auth_password: "{{ keycloak_ansible_password }}"
+        validate_certs: true
+        realm: master
+        username: "{{ kcr_arranque_usuario }}"
+        state: absent
+      no_log: true
+
+    - name: Comprobar que la cuenta temporal ya no existe
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/realms/master/protocol/openid-connect/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          client_id: admin-cli
+          grant_type: password
+          username: "{{ kcr_arranque_usuario }}"
+          password: "{{ keycloak_bootstrap_admin_password }}"
+        status_code: [200, 401]
+      register: kcr_arranque_despues
+      no_log: true
+      failed_when: kcr_arranque_despues.status != 401

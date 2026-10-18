@@ -43,3 +43,12 @@ firewall_ssh_origenes:
 # --- Puerto 22 solo desde WSL ---
 firewall_ssh22_origenes:
   - "{{ firewall_ip_admin }}"
+
+# Hosts con Docker
+firewall_docker: false
+
+# Subredes de docker
+firewall_docker_subredes: []
+
+# Puertos de docker
+firewall_docker_publicados: []

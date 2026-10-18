@@ -9,7 +9,15 @@ kcr_hostname: "sso.{{ ipa_dominio }}"
 kcr_url: "https://{{ kcr_hostname }}"
 
 # Administrador temporal del primer arranque
-kcr_admin_usuario: kcadmin
+kcr_arranque_usuario: kcadmin
+
+# Cuenta permanente de automatizacion para Ansible
+kcr_admin_usuario: ansible
+
+# Administradores del realm master
+kcr_administradores:
+- { usuario: santiago.cardozo, nombre: Santiago, apellido: Cardozo, password: "{{ keycloak_admin_santiago_password }}" }
+- { usuario: claudio.lorenzo, nombre: Claudio, apellido: Lorenzo, password: "{{ keycloak_admin_claudio_password }}" }
 
 # Federacion con FreeIPA
 kcr_ldap_servidor: "ldaps://ipa01.{{ ipa_dominio }}:636"

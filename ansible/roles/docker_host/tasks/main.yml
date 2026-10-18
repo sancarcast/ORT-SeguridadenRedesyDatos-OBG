@@ -1,0 +1,140 @@
+---
+# =================
+#  Rol docker_host 
+# =================
+
+- name: Comprobar que esta definido el checksum de la clave de Docker
+  ansible.builtin.assert:
+    that:
+      - docker_clave_sha256 | length == 64
+    fail_msg: >-
+      Falta docker_clave_sha256 en inventory/group_vars/all.yml. Calcularlo una vez:
+      curl -fsSL {{ docker_clave_url }} | sha256sum
+  tags: [docker, paquetes]
+
+- name: Comprobar que el host esta preparado para contenedores
+  ansible.builtin.assert:
+    that:
+      - firewall_docker | default(false) | bool
+      - sysctl_reenvio | default(0) | int == 1
+    fail_msg: >-
+      {{ inventory_hostname }} no tiene firewall_docker ni sysctl_reenvio en sus host_vars.
+      Aplicar antes el 01 con esos valores (ADR-010).
+  tags: [docker, paquetes]
+
+- name: Instalar la clave del repositorio de Docker
+  ansible.builtin.get_url:
+    url: "{{ docker_clave_url }}"
+    dest: /etc/apt/keyrings/docker.asc
+    checksum: "sha256:{{ docker_clave_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [docker, paquetes]
+
+- name: Agregar el repositorio de Docker
+  ansible.builtin.apt_repository:
+    repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] {{ docker_repo_url }} {{ ansible_distribution_release }} stable"
+    filename: docker
+    state: present
+    update_cache: true
+  tags: [docker, paquetes]
+
+- name: Instalar Docker Engine
+  ansible.builtin.apt:
+    name: "{{ (['docker-ce=' ~ docker_version] if docker_version | length > 0 else ['docker-ce']) + (docker_paquetes | reject('equalto', 'docker-ce') | list) }}"
+    state: present
+    allow_change_held_packages: true
+    lock_timeout: 300
+  tags: [docker, paquetes]
+
+# Actualizaciones generales
+- name: Retener los paquetes de Docker
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: "{{ docker_paquetes }}"
+  tags: [docker, paquetes]
+
+- name: Desplegar la configuracion del demonio
+  ansible.builtin.template:
+    src: daemon.json.j2
+    dest: /etc/docker/daemon.json
+    owner: root
+    group: root
+    mode: "0644"
+  notify: docker configuracion cambiada
+  tags: [docker]
+
+- name: Habilitar y arrancar Docker
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: started
+  tags: [docker]
+
+- name: Aplicar los cambios pendientes
+  ansible.builtin.meta: flush_handlers
+  tags: [docker]
+
+#  Verificacion
+
+- name: Consultar el estado de Docker
+  ansible.builtin.command:
+    cmd: docker info --format '{% raw %}{{ .ServerVersion }} {{ .Driver }} {{ .LoggingDriver }}{% endraw %}'
+  register: docker_info
+  changed_when: false
+  tags: [docker, verificacion]
+
+- name: Consultar el reenvio de paquetes
+  ansible.builtin.command:
+    cmd: sysctl -n net.ipv4.ip_forward
+  register: docker_forward
+  changed_when: false
+  tags: [docker, verificacion]
+
+- name: Comprobar el motor y el reenvio
+  ansible.builtin.assert:
+    that:
+      - docker_info.stdout.split() | length == 3
+      - docker_info.stdout.split()[1] in ['overlay2', 'overlayfs']
+      - docker_info.stdout.split()[2] == 'journald'
+      - docker_forward.stdout | trim == '1'
+    fail_msg: "Docker informa '{{ docker_info.stdout }}' y ip_forward vale {{ docker_forward.stdout }}"
+    success_msg: "Docker {{ docker_info.stdout.split()[0] }}, overlay2, registros al journal, reenvio activo"
+  tags: [docker, verificacion]
+
+# Prueba de compatibilidad nftables
+- name: Recargar el firewall local
+  ansible.builtin.systemd:
+    name: nftables
+    state: reloaded
+  changed_when: false
+  tags: [docker, verificacion]
+
+- name: Listar las tablas de nftables
+  ansible.builtin.command:
+    cmd: nft list tables
+  register: docker_tablas
+  changed_when: false
+  tags: [docker, verificacion]
+
+- name: Comprobar que conviven la tabla propia y las de Docker
+  ansible.builtin.assert:
+    that:
+      - "'inet filter' in docker_tablas.stdout"
+      - docker_tablas.stdout is search('table ip (nat|docker-bridges)')
+    fail_msg: "Despues de recargar el firewall las tablas son: {{ docker_tablas.stdout_lines }}"
+    success_msg: "La tabla propia y las de Docker sobreviven a la recarga del firewall"
+  tags: [docker, verificacion]
+
+# Cadena forward
+- name: Probar la salida de un contenedor
+  ansible.builtin.command:
+    cmd: docker run --rm busybox:stable nslookup download.docker.com
+  register: docker_salida
+  changed_when: false
+  retries: 2
+  delay: 5
+  until: docker_salida.rc == 0
+  tags: [docker, verificacion]

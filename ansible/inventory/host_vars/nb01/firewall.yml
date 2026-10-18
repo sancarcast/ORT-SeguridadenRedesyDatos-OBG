@@ -12,3 +12,9 @@ firewall_reglas_extra:
   - descripcion: "NetBird, tunel WireGuard y STUN"
     protocolo: udp
     puertos: [3478, 51820]
+
+# Docker
+firewall_docker: true
+firewall_docker_subredes: ["172.17.0.0/16", "192.168.250.0/24"]
+firewall_docker_publicados: []
+

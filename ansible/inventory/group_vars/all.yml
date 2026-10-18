@@ -14,3 +14,6 @@ wazuh_grupos_extra:
   ipa01: [freeipa]
   kc01: [keycloak]
   dns01: [dns]
+
+# docker clave
+docker_clave_sha256: "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570"

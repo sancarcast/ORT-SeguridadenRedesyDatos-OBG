@@ -1,0 +1,6 @@
+---
+- name: reiniciar docker
+  ansible.builtin.systemd:
+    name: docker
+    state: restarted
+  listen: docker configuracion cambiada

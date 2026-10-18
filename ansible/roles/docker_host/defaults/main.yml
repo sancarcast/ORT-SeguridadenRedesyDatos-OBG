@@ -1,0 +1,19 @@
+---
+# Rol docker_host
+docker_repo_url: "https://download.docker.com/linux/debian"
+docker_clave_url: "https://download.docker.com/linux/debian/gpg"
+docker_clave_sha256: ""
+
+docker_paquetes:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-compose-plugin
+
+# patron de version de docker-ce
+docker_version: ""
+
+# Configuracion del demonio
+docker_daemon_config:
+  log-driver: journald
+  live-restore: true
