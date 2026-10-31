@@ -165,8 +165,10 @@ Estado:
 hecho:      hardening de las 9 vms, dns de tres saltos, freeipa (usuarios, hbac, sudo),
             keycloak (realm cdg federado con freeipa, totp, roles en el token),
             wazuh (servidor, agentes en todas las vms, eventos de login de ssh, keycloak,
-            kerberos y nftables en el dashboard)
-pendiente:  vpn (netbird) y bastion (jumpserver), casos de uso y respuestas activas,
+            kerberos y nftables en el dashboard),
+            docker en bastion01 y nb01 (firewall y kernel preparados, salida de contenedores probada),
+            bastion (jumpserver vinculado a freeipa, permisos por rol: adm.infra y op.soc ven maquinas distintas)
+pendiente:  vpn (netbird), mfa en jumpserver, casos de uso y respuestas activas,
             threat intel, greenbone, congelamiento y redespliegue desde cero
 ```
 
@@ -294,13 +296,20 @@ ansible-playbook playbooks/01-hardening-base.yml -e ansible_port=22   # el -e so
 ansible-playbook playbooks/04-identidad.yml
 ansible-playbook playbooks/06-keycloak.yml
 ansible-playbook playbooks/07-wazuh.yml
+ansible-playbook playbooks/08-contenedores.yml
+ansible-playbook playbooks/09-bastion.yml
 ```
 
 - **01**: hardening de las 9 vms, incluye el dns recursivo (dns01)
 - **04**: freeipa (servidor y clientes), usuarios, grupos, hbac, sudo y la cuenta de servicio de keycloak
-- **06**: keycloak (java, postgresql, certificado de la ca de freeipa) y el realm cdg: federacion con freeipa, roles y totp
+- **06**: keycloak (java, postgresql, certificado de la ca de freeipa) y el realm cdg: federacion con freeipa, roles y totp. Tambien reemplaza a `kcadmin` por cuentas permanentes
 - **07**: wazuh (servidor todo en uno, agentes en las demas vms y verificacion desde el manager). La
   instalacion del servidor tarda unos 10 minutos, no cortarla
+- **08**: docker en bastion01 y nb01, los hosts de contenedores, con la prueba de que el firewall local y docker
+  conviven. Requiere haber aplicado antes el 01 con `firewall_docker` y `sysctl_reenvio` en los host_vars
+- **09**: el bastion. Primero las cuentas `jms-admin` y `jms-operador` en todas las maquinas y despues jumpserver:
+  instalacion, certificado de la ca de freeipa, https, enlace ldap, maquinas, grupos y permisos. Al final
+  comprueba por la api que adm.infra ve las 10 maquinas y op.soc las 3 del soc. Tarda varios minutos la primera vez
 
 Los playbooks 02, 03 y 05 son operaciones puntuales, no forman parte del despliegue (seccion 10)
 
@@ -315,10 +324,40 @@ curl -fsSL <url-del-tarball>.sha256.txt
 # wazuh: asistente de instalacion (serie 4.14) y clave del repositorio
 curl -fsSL https://packages.wazuh.com/4.14/wazuh-install.sh | sha256sum
 curl -fsSL https://packages.wazuh.com/key/GPG-KEY-WAZUH | sha256sum
+# docker: clave del repositorio oficial
+curl -fsSL https://download.docker.com/linux/debian/gpg | sha256sum
+# jumpserver: instalador (la version la fija el rol, jumpserver_version)
+curl -fsSL https://github.com/jumpserver/installer/releases/download/v4.10.19/jumpserver-installer-v4.10.19.tar.gz | sha256sum
 ```
 
 Los de wazuh van en `inventory/host_vars/wazuh01/wazuh.yml` (wazuh_install_sha256) y en
 `inventory/group_vars/all.yml` (wazuh_clave_sha256, junto con wazuh_grupos_extra)
+El de docker va en `inventory/group_vars/all.yml` (docker_clave_sha256)
+El del instalador de jumpserver va en `inventory/host_vars/bastion01/jumpserver.yml` (jumpserver_instalador_sha256)
+
+**Secretos y claves del bastion (una sola vez)**
+
+La contrasena de `admin` de jumpserver es la que se elige al cambiar la inicial; la de la cuenta de servicio
+ldap es aleatoria. Las claves de las cuentas de acceso a las maquinas se generan asi: la privada va a Vault y la
+publica al repositorio.
+
+```bash
+tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 24 \
+  | ansible-vault encrypt_string --stdin-name ipa_cuenta_jumpserver_password \
+  > inventory/host_vars/ipa01/ipa_cuenta_jumpserver_password.yml
+
+read -rs -p "Contrasena de admin de JumpServer: " P; echo
+printf %s "$P" | ansible-vault encrypt_string --stdin-name jumpserver_admin_password \
+  > inventory/host_vars/bastion01/jumpserver_admin_password.yml; unset P
+
+for c in admin operador; do
+  ssh-keygen -q -t ed25519 -N '' -C "jms-$c" -f /tmp/jms-$c
+  ansible-vault encrypt_string --stdin-name "jumpserver_clave_$c" < /tmp/jms-$c \
+    > inventory/host_vars/bastion01/jumpserver_clave_$c.yml
+  printf 'jumpserver_clave_%s_publica: "%s"\n' "$c" "$(cut -d' ' -f1-2 /tmp/jms-$c.pub)" >> inventory/group_vars/all.yml
+  shred -u /tmp/jms-$c /tmp/jms-$c.pub
+done
+```
 
 Comprobar que no falta ningun secreto (sin salida = estan todos):
 
@@ -326,10 +365,14 @@ Comprobar que no falta ningun secreto (sin salida = estan todos):
 for v in ipa_dm_password ipa_admin_password ipa_pwd_adm_infra ipa_pwd_op_soc ipa_cuenta_keycloak_password; do
   ansible ipa01 -m debug -a "var=$v" | grep -q "NOT DEFINED" && echo "FALTA: $v"
 done
-for v in keycloak_db_password keycloak_bootstrap_admin_password; do
+for v in keycloak_db_password keycloak_bootstrap_admin_password keycloak_ansible_password keycloak_admin_santiago_password keycloak_admin_claudio_password; do
   ansible kc01 -m debug -a "var=$v" | grep -q "NOT DEFINED" && echo "FALTA: $v"
 done
 ansible wazuh01 -m debug -a "var=wazuh_registro_password" | grep -q "NOT DEFINED" && echo "FALTA: wazuh_registro_password"
+for v in jumpserver_admin_password jumpserver_clave_admin jumpserver_clave_operador; do
+  ansible bastion01 -m debug -a "var=$v" | grep -q "NOT DEFINED" && echo "FALTA: $v"
+done
+ansible ipa01 -m debug -a "var=ipa_cuenta_jumpserver_password" | grep -q "NOT DEFINED" && echo "FALTA: ipa_cuenta_jumpserver_password"
 ```
 
 La segunda corrida de cada playbook tiene que dar changed=0. La unica excepcion es la primera del 06:
@@ -398,6 +441,9 @@ ssh-keygen -f ~/.ssh/known_hosts -R <ip>
   host, desde el mismo host no se nota (docs/adr/ADR-010)
 - **Totp**: cada vez que se recrea el realm de keycloak se pierden los totp registrados, hay que
   enrolar de nuevo
+- **Keycloak, administradores**: si se recrea la base de keycloak vuelve a existir `kcadmin` y el 06 lo
+  reemplaza de nuevo. Las contrasenas iniciales de las cuentas personales vuelven a ser temporales y hay
+  que reconfigurar el totp de cada una (docs/adr/ADR-019)
 - **Wazuh, instalacion**: el asistente tarda unos 10 minutos en VirtualBox y los ASYNC POLL con
   finished=False son normales. Cortar ansible no mata el proceso remoto (docs/adr/ADR-020)
 - **Wazuh, agentes**: misma version que el manager y se enrolan en serie. Si el manager lista uno como
@@ -407,6 +453,20 @@ ssh-keygen -f ~/.ssh/known_hosts -R <ip>
   siempre con wazuh-logtest y una linea real (docs/adr/ADR-020)
 - **Wazuh, contrasenas**: las del indexador y la api las genera el asistente y estan en
   `/root/wazuh-install-files.tar` de wazuh01, no en Vault
+- **Docker, firewall**: los hosts con contenedores declaran `firewall_docker`, `sysctl_reenvio` y las subredes
+  de docker (la red por defecto 172.17.0.0/16 incluida) en sus host_vars. Sin eso un contenedor no tiene
+  salida: los descartes se ven con `journalctl -k | grep nft-reenvio-descartado` (docs/adr/ADR-021)
+- **Docker, puertos publicados**: no pasan por la cadena input, su origen se controla en
+  `firewall_docker_publicados` (docs/adr/ADR-010)
+- **JumpServer, se entra por el nombre**: `https://bastion.lab.cdg.uy`. Por la ip muestra "Configuration file
+  has problems" antes de mirar la contrasena (DOMAINS). Hace falta la linea `10.10.10.42 bastion.lab.cdg.uy`
+  en el archivo hosts de windows (docs/adr/ADR-022)
+- **JumpServer, nginx**: si se recrea el nucleo y no el contenedor web, nginx responde 502 hasta recargarlo
+  (`docker exec jms_web nginx -s reload`). El rol ya lo hace tras cada cambio de configuracion
+- **JumpServer, certificado**: certmonger no emite nada si ya hay un certificado en la ruta (el instalador deja
+  uno autofirmado `CN=localhost`). El rol lo descarta y espera a que el emisor sea la ca de freeipa
+- **JumpServer, pendiente**: el segundo factor (mfa) del bastion. Antes de activarlo hay que cambiar como el
+  rol se autentica contra la api, o el 09 deja de funcionar (docs/adr/ADR-022)
 
 
 ---
@@ -422,7 +482,7 @@ ssh-keygen -f ~/.ssh/known_hosts -R <ip>
 7. `dns_recursivo` - unbound con dnssec, solo en dns01
 
 Despues, en el 04: `freeipa_server`, `freeipa_client` y `freeipa_dominio`, en ese orden. En el 06:
-`keycloak` y `keycloak_realm`. En el 07: `wazuh_server` y `wazuh_agent`.
+`keycloak` y `keycloak_realm`. En el 07: `wazuh_server` y `wazuh_agent`. En el 08: `docker_host`. En el 09: `cuentas_bastion` (todos los hosts) y `jumpserver`.
 
 Si se aplica el firewall antes que base, el host queda aislado: la ruta todavia apunta
 al NAT y el firewall bloquea esa interfaz.
@@ -481,8 +541,31 @@ conviene sacar la ca
 4. Abrir `https://sso.lab.cdg.uy/realms/cdg/account/`, ingresar con el usuario y escanear el QR con la
    app de autenticacion. Es el primer ingreso de cada usuario, despues pide el codigo
 
-El administrador de keycloak (`kcadmin`) es temporal, su contrasena es `keycloak_bootstrap_admin_password`.
-Pendiente reemplazarlo por cuentas permanentes
+**Administradores de keycloak**
+
+`kcadmin` ya no existe: el 06 lo reemplaza en la primera corrida (docs/adr/ADR-019). Quedan tres cuentas
+locales en el realm master, todas con el rol admin:
+
+- `santiago.cardozo` y `claudio.lorenzo`: personas. La contrasena inicial es temporal, en el primer
+  ingreso piden cambiarla y configurar el totp. Consola: `https://sso.lab.cdg.uy/admin/master/console/`
+- `ansible`: automatizacion, sin totp. Su contrasena es `keycloak_ansible_password`
+
+Contrasena inicial de cada persona:
+
+```bash
+ansible kc01 -m debug -a "var=keycloak_admin_santiago_password"
+ansible kc01 -m debug -a "var=keycloak_admin_claudio_password"
+```
+
+**JumpServer (bastion)**
+
+1. Agregar `10.10.10.42 bastion.lab.cdg.uy` al archivo hosts de windows
+2. Abrir `https://bastion.lab.cdg.uy` e ingresar con la cuenta de freeipa: `adm.infra` o `op.soc`
+   (contrasenas `ipa_pwd_adm_infra` e `ipa_pwd_op_soc`). En el espacio de trabajo aparecen los nodos
+   Infraestructura y SOC: `adm.infra` ve las 10 maquinas y `op.soc` las 3 del soc
+3. Por linea de comandos: `ssh -p 2222 adm.infra@bastion.lab.cdg.uy`
+4. `admin` es la cuenta local de emergencia (contrasena `jumpserver_admin_password`). No ve maquinas: administra
+   jumpserver desde la consola de administracion
 
 **Wazuh desde Windows**
 
@@ -518,6 +601,12 @@ necesiten y hay que correrlo antes de greenbone. No actualiza java, keycloak ni 
 **Wazuh**: para subir de version, primero el manager y despues los agentes (el rol toma la version del
 manager; en los agentes el paquete esta retenido y el 03 no los toca). El manager y el indexador no
 estan retenidos, ver docs/adr/ADR-012
+
+**JumpServer, dar mas maquinas a un rol**: con `admin`, en la consola de administracion: Autorizacion,
+Permisos de activos, editar `op-soc-soc` y agregar el activo (o moverlo al nodo SOC desde Activos). Rige al
+instante pero no queda en el repositorio: hay que reflejarlo en `jumpserver_permisos` y en el HBAC de freeipa
+(`freeipa_dominio`), o se pierde al redesplegar. El rol solo crea lo que falta, no actualiza lo existente
+(docs/adr/ADR-022)
 
 **Recrear las vms**
 
