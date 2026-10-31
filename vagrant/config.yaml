@@ -119,7 +119,7 @@ vms:
    # ---------- Zona MGMT ----------
   - name: bastion01
     box: "debian/bookworm64"
-    ram: 4096
+    ram: 8192
     cpus: 2
     zona: mgmt
     ip_mgmt: "10.10.10.42"
