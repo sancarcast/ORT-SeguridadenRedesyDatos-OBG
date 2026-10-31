@@ -11,5 +11,6 @@ firewall_reglas_extra:
 # Docker
 firewall_docker: true
 firewall_docker_subredes: ["172.17.0.0/16", "192.168.250.0/24"]
-firewall_docker_publicados: []
-
+firewall_docker_publicados:
+  - { descripcion: "JumpServer web", puertos: [443], origen: ["10.10.10.0/24"] }
+  - { descripcion: "JumpServer SSH", puertos: [2222], origen: ["10.10.10.0/24"] }

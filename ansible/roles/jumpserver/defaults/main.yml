@@ -1,0 +1,62 @@
+---
+# Rol jumpserver - JumpServer
+jumpserver_version: v4.10.19
+jumpserver_instalador_url: "https://github.com/jumpserver/installer/releases/download/{{ jumpserver_version }}/jumpserver-installer-{{ jumpserver_version }}.tar.gz"
+jumpserver_instalador_sha256: ""
+jumpserver_instalador_dir: "/opt/jumpserver-installer-{{ jumpserver_version }}"
+
+jumpserver_config_dir: /opt/jumpserver/config
+
+# Opciones del instalador
+jumpserver_idioma: en
+jumpserver_zona_horaria: America/Montevideo
+
+# Nombre publico del bastion
+jumpserver_hostname: "bastion.{{ ipa_dominio }}"
+jumpserver_fqdn: "{{ inventory_hostname }}.{{ ipa_dominio }}"
+
+# Directorio
+jumpserver_volumen: /data/jumpserver
+
+# Integracion con FreeIPA
+jumpserver_ldap_servidor: "ldaps://ipa01.{{ ipa_dominio }}:636"
+jumpserver_ldap_base: "{{ 'dc=' ~ (ipa_dominio.split('.') | join(',dc=')) }}"
+jumpserver_ldap_cuenta_uid: jumpserver
+jumpserver_ldap_cuenta: "uid={{ jumpserver_ldap_cuenta_uid }},cn=sysaccounts,cn=etc,{{ jumpserver_ldap_base }}"
+jumpserver_ldap_usuarios: "cn=users,cn=accounts,{{ jumpserver_ldap_base }}"
+jumpserver_ldap_ca: /opt/jumpserver/data/ipa-ca.pem
+jumpserver_ldap_ldapi: "ldapi://%2Fvar%2Frun%2Fslapd-{{ ipa_realm | replace('.', '-') }}.socket"
+jumpserver_ldap_pruebas: [adm.infra, op.soc]
+
+# Maquinas, grupos y permisos
+jumpserver_api: "https://{{ jumpserver_hostname }}/api/v1"
+jumpserver_admin_usuario: admin
+jumpserver_plataforma: Linux
+
+# arbol de activos
+jumpserver_nodo_soc: SOC
+jumpserver_nodo_infra: Infraestructura
+jumpserver_grupo_soc_inventario: zona_soc
+
+# grupos de usuarios de jumpserver
+jumpserver_grupos:
+  - { nombre: grp-adm-infra, usuarios: [adm.infra] }
+  - { nombre: grp-op-soc, usuarios: [op.soc] }
+
+# permisos
+jumpserver_permisos:
+  - nombre: adm-infra-todo
+    grupos: [grp-adm-infra]
+    nodos: ["{{ jumpserver_nodo_infra }}", "{{ jumpserver_nodo_soc }}"]
+    cuentas: [jms-admin]
+    acciones: [connect, upload, download, copy, paste]
+  - nombre: op-soc-soc
+    grupos: [grp-op-soc]
+    nodos: ["{{ jumpserver_nodo_soc }}"]
+    cuentas: [jms-operador]
+    acciones: [connect]
+
+# verificacion
+jumpserver_verificacion:
+  - { usuario: adm.infra, password: "{{ hostvars['ipa01'].ipa_pwd_adm_infra }}", esperados: "{{ groups['all'] | length }}" }
+  - { usuario: op.soc, password: "{{ hostvars['ipa01'].ipa_pwd_op_soc }}", esperados: "{{ groups[jumpserver_grupo_soc_inventario] | length }}" }

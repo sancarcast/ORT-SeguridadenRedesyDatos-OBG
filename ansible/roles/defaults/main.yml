@@ -1,0 +1,16 @@
+---
+# Rol jumpserver - JumpServer
+jumpserver_version: v4.10.19
+jumpserver_instalador_url: "https://github.com/jumpserver/installer/releases/download/{{ jumpserver_version }}/jumpserver-installer-{{ jumpserver_version }}.tar.gz"
+jumpserver_instalador_sha256: ""
+jumpserver_instalador_dir: "/opt/jumpserver-installer-{{ jumpserver_version }}"
+
+jumpserver_config_dir: /opt/jumpserver/config
+
+# Opciones del instalador
+jumpserver_idioma: en
+jumpserver_zona_horaria: America/Montevideo
+
+# Nombre publico del bastion
+jumpserver_hostname: "bastion.{{ ipa_dominio }}"
+jumpserver_fqdn: "{{ inventory_hostname }}.{{ ipa_dominio }}"

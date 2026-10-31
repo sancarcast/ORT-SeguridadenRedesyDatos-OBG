@@ -17,3 +17,5 @@ wazuh_grupos_extra:
 
 # docker clave
 docker_clave_sha256: "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570"
+jumpserver_clave_admin_publica: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINIMi008YGT4fim4lC6fbajpSm9GaHZy4cyloS9iSC30"
+jumpserver_clave_operador_publica: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH9KmuH7+GtdPIxnbfNKSV288cl0Hu0OnfdCW5EM/Bhl"

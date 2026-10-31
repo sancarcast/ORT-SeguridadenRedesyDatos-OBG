@@ -1,0 +1,108 @@
+---
+# ======================
+#  Rol cuentas_bastion
+# ======================
+
+- name: Comprobar que estan definidas las claves publicas
+  ansible.builtin.assert:
+    that:
+      - item.clave_publica | length > 0
+      - item.clave_publica is match('^ssh-ed25519 ')
+    fail_msg: >-
+      Falta la clave publica de {{ item.usuario }} en inventory/group_vars/all.yml
+      (jumpserver_clave_admin_publica / jumpserver_clave_operador_publica).
+  loop: "{{ cuentas_bastion }}"
+  loop_control:
+    label: "{{ item.usuario }}"
+  tags: [cuentas]
+
+- name: Comprobar que existe el grupo de acceso por SSH
+  ansible.builtin.group:
+    name: "{{ cuentas_bastion_grupo_ssh }}"
+    state: present
+  tags: [cuentas]
+
+# Cuentas
+- name: Crear las cuentas
+  ansible.builtin.user:
+    name: "{{ item.usuario }}"
+    comment: "{{ item.comentario }}"
+    shell: /bin/bash
+    groups: "{{ cuentas_bastion_grupo_ssh }}"
+    append: true
+    password: "*"
+    create_home: true
+    state: present
+  loop: "{{ cuentas_bastion }}"
+  loop_control:
+    label: "{{ item.usuario }}"
+  tags: [cuentas]
+
+- name: Crear el directorio .ssh
+  ansible.builtin.file:
+    path: "/home/{{ item.usuario }}/.ssh"
+    state: directory
+    owner: "{{ item.usuario }}"
+    group: "{{ item.usuario }}"
+    mode: "0700"
+  loop: "{{ cuentas_bastion }}"
+  loop_control:
+    label: "{{ item.usuario }}"
+  tags: [cuentas]
+
+# Clave solo desde bastion01
+- name: Autorizar la clave de JumpServer
+  ansible.builtin.copy:
+    dest: "/home/{{ item.usuario }}/.ssh/authorized_keys"
+    owner: "{{ item.usuario }}"
+    group: "{{ item.usuario }}"
+    mode: "0600"
+    content: "from=\"{{ cuentas_bastion_origen }}\",no-agent-forwarding,no-X11-forwarding,no-port-forwarding {{ item.clave_publica }} {{ item.usuario }}\n"
+  loop: "{{ cuentas_bastion }}"
+  loop_control:
+    label: "{{ item.usuario }}"
+  tags: [cuentas]
+
+- name: Dar sudo sin contrasena a la cuenta con privilegios
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/{{ item.usuario }}"
+    owner: root
+    group: root
+    mode: "0440"
+    content: "{{ item.usuario }} ALL=(ALL) NOPASSWD:ALL\n"
+    validate: "visudo -cf %s"
+  loop: "{{ cuentas_bastion | selectattr('sudo') | list }}"
+  loop_control:
+    label: "{{ item.usuario }}"
+  tags: [cuentas]
+
+- name: Quitar el sudo a las cuentas sin privilegios
+  ansible.builtin.file:
+    path: "/etc/sudoers.d/{{ item.usuario }}"
+    state: absent
+  loop: "{{ cuentas_bastion | rejectattr('sudo') | list }}"
+  loop_control:
+    label: "{{ item.usuario }}"
+  tags: [cuentas]
+
+# Verificacion
+- name: Consultar los grupos de las cuentas
+  ansible.builtin.command:
+    cmd: "id -nG {{ item.usuario }}"
+  loop: "{{ cuentas_bastion }}"
+  loop_control:
+    label: "{{ item.usuario }}"
+  register: cuentas_bastion_grupos
+  changed_when: false
+  tags: [cuentas, verificacion]
+
+- name: Comprobar las cuentas
+  ansible.builtin.assert:
+    that:
+      - cuentas_bastion_grupo_ssh in item.stdout.split()
+    fail_msg: "{{ item.item.usuario }} no pertenece a {{ cuentas_bastion_grupo_ssh }} en {{ inventory_hostname }}"
+    success_msg: "{{ inventory_hostname }}: {{ item.item.usuario }} lista"
+  loop: "{{ cuentas_bastion_grupos.results }}"
+  loop_control:
+    label: "{{ item.item.usuario }}"
+  tags: [cuentas, verificacion]

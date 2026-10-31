@@ -1,0 +1,21 @@
+---
+# =============================================================
+#  Bastion: JumpServer
+# =============================================================
+
+- name: Cuentas con las que JumpServer entra a las maquinas
+  hosts: all
+  become: true
+
+  roles:
+    - role: cuentas_bastion
+      tags: [cuentas]
+
+- name: JumpServer
+  hosts: bastion01
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: jumpserver
+      tags: [jumpserver]

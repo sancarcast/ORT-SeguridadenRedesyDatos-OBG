@@ -1,0 +1,335 @@
+---
+# ================
+#  Rol jumpserver
+# ================
+
+- name: Comprobar que esta definido el checksum del instalador
+  ansible.builtin.assert:
+    that:
+      - jumpserver_instalador_sha256 | length == 64
+    fail_msg: >-
+      Falta jumpserver_instalador_sha256 en inventory/host_vars/{{ inventory_hostname }}/jumpserver.yml.
+      Calcularlo una vez: curl -fsSL {{ jumpserver_instalador_url }} | sha256sum
+  tags: [jumpserver, descarga]
+
+- name: Comprobar que Docker esta listo
+  ansible.builtin.command:
+    cmd: docker info --format '{% raw %}{{ .ServerVersion }}{% endraw %}'
+  register: jumpserver_docker
+  changed_when: false
+  tags: [jumpserver, descarga]
+
+#  Instalacion
+- name: Instalar los requisitos del instalador
+  ansible.builtin.apt:
+    name:
+      - python3-pexpect
+      - gettext-base
+      - tar
+    state: present
+    lock_timeout: 300
+  tags: [jumpserver, paquetes]
+
+- name: Descargar el instalador
+  ansible.builtin.get_url:
+    url: "{{ jumpserver_instalador_url }}"
+    dest: "/opt/jumpserver-installer-{{ jumpserver_version }}.tar.gz"
+    checksum: "sha256:{{ jumpserver_instalador_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [jumpserver, descarga]
+
+- name: Descomprimir el instalador
+  ansible.builtin.unarchive:
+    src: "/opt/jumpserver-installer-{{ jumpserver_version }}.tar.gz"
+    dest: /opt
+    remote_src: true
+    creates: "{{ jumpserver_instalador_dir }}/jmsctl.sh"
+  tags: [jumpserver, descarga]
+
+- name: Comprobar si JumpServer ya esta instalado
+  ansible.builtin.command:
+    cmd: "grep -q '^CURRENT_VERSION=v' {{ jumpserver_config_dir }}/config.txt"
+  register: jumpserver_instalado
+  changed_when: false
+  failed_when: jumpserver_instalado.rc not in [0, 1, 2]
+  tags: [jumpserver, instalacion]
+
+- name: Instalar JumpServer
+  ansible.builtin.expect:
+    command: ./jmsctl.sh install
+    chdir: "{{ jumpserver_instalador_dir }}"
+    timeout: 900
+    responses:
+      "(?i)custom persistent store": "n"
+      "(?i)external PostgreSQL": "n"
+      "(?i)Redis Engine": "redis"
+      "(?i)external Redis": "n"
+      "(?i)customize the JumpServer external port": "n"
+      "(?i)enter language": "{{ jumpserver_idioma }}"
+      "(?i)enter timezone": "{{ jumpserver_zona_horaria }}"
+  async: 3600
+  poll: 20
+  no_log: true
+  when: jumpserver_instalado.rc != 0
+  tags: [jumpserver, instalacion]
+
+- name: Iniciar JumpServer
+  ansible.builtin.command:
+    cmd: ./jmsctl.sh start
+    chdir: "{{ jumpserver_instalador_dir }}"
+  register: jumpserver_inicio
+  changed_when: jumpserver_inicio.stdout is search('Started|Created|Recreated|Pulled')
+  retries: 2
+  delay: 15
+  until: jumpserver_inicio.rc == 0
+  tags: [jumpserver, instalacion]
+
+#  Servicio HTTP en FreeIPA
+- name: Registrar el servicio, el alias DNS y el principal en FreeIPA
+  delegate_to: ipa01
+  tags: [jumpserver, certificado]
+  block:
+    - name: Obtener un ticket de administracion
+      ansible.builtin.command:
+        cmd: kinit admin
+        stdin: "{{ hostvars['ipa01'].ipa_admin_password }}"
+      changed_when: false
+      no_log: true
+
+    - name: Consultar el alias DNS del bastion
+      ansible.builtin.command:
+        cmd: "ipa dnsrecord-show {{ ipa_dominio }} {{ jumpserver_hostname | regex_replace('\\..*$', '') }}"
+      register: jumpserver_dns
+      changed_when: false
+      failed_when: false
+
+    - name: Crear el alias DNS del bastion
+      ansible.builtin.command:
+        cmd: "ipa dnsrecord-add {{ ipa_dominio }} {{ jumpserver_hostname | regex_replace('\\..*$', '') }} --cname-rec={{ jumpserver_fqdn }}."
+      when: jumpserver_dns.rc != 0
+
+    - name: Consultar el servicio HTTP
+      ansible.builtin.command:
+        cmd: "ipa service-show HTTP/{{ jumpserver_fqdn }}"
+      register: jumpserver_srv
+      changed_when: false
+      failed_when: false
+
+    - name: Crear el servicio HTTP
+      ansible.builtin.command:
+        cmd: "ipa service-add HTTP/{{ jumpserver_fqdn }}"
+      when: jumpserver_srv.rc != 0
+
+    - name: Consultar si el alias ya esta registrado
+      ansible.builtin.shell:
+        cmd: "ipa service-show HTTP/{{ jumpserver_fqdn }} --raw | grep -c 'HTTP/{{ jumpserver_hostname }}@' || true"
+      register: jumpserver_alias
+      changed_when: false
+
+    - name: Registrar el nombre publico como alias
+      ansible.builtin.command:
+        cmd: "ipa service-add-principal HTTP/{{ jumpserver_fqdn }} HTTP/{{ jumpserver_hostname }}"
+      when: jumpserver_alias.stdout | trim == '0'
+  always:
+    - name: Destruir el ticket de administracion
+      ansible.builtin.command:
+        cmd: kdestroy -A
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+#  Certificado
+- name: Instalar el script posterior al certificado
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/jumpserver-cert-hook
+    owner: root
+    group: root
+    mode: "0750"
+    content: |
+      #!/bin/sh
+      chmod 0644 {{ jumpserver_config_dir }}/nginx/cert/server.crt
+      chmod 0600 {{ jumpserver_config_dir }}/nginx/cert/server.key
+      docker exec jms_web nginx -s reload >/dev/null 2>&1
+      exit 0
+  tags: [jumpserver, certificado]
+
+- name: Instalar certmonger
+  ansible.builtin.apt:
+    name: certmonger
+    state: present
+    lock_timeout: 300
+  tags: [jumpserver, certificado]
+
+- name: Habilitar y arrancar certmonger
+  ansible.builtin.systemd:
+    name: certmonger
+    enabled: true
+    state: started
+  tags: [jumpserver, certificado]
+
+- name: Consultar el sujeto de la CA de FreeIPA
+  ansible.builtin.command:
+    cmd: openssl x509 -in /etc/ipa/ca.crt -noout -subject -nameopt RFC2253
+  register: jumpserver_ca_sujeto
+  changed_when: false
+  tags: [jumpserver, certificado]
+
+- name: Consultar el emisor del certificado actual
+  ansible.builtin.command:
+    cmd: "openssl x509 -in {{ jumpserver_config_dir }}/nginx/cert/server.crt -noout -issuer -nameopt RFC2253"
+  register: jumpserver_cert_emisor
+  changed_when: false
+  failed_when: false
+  tags: [jumpserver, certificado]
+
+- name: Determinar si hay que emitir el certificado
+  ansible.builtin.set_fact:
+    jumpserver_cert_emitir: >-
+      {{ (jumpserver_cert_emisor.stdout | default('') | trim | regex_replace('^issuer=', ''))
+         != (jumpserver_ca_sujeto.stdout | trim | regex_replace('^subject=', '')) }}
+  tags: [jumpserver, certificado]
+
+- name: Consultar si ya hay un pedido de certificado
+  ansible.builtin.command:
+    cmd: "getcert list -f {{ jumpserver_config_dir }}/nginx/cert/server.crt"
+  register: jumpserver_getcert
+  changed_when: false
+  failed_when: jumpserver_getcert.rc not in [0, 1]
+  tags: [jumpserver, certificado]
+
+- name: Dejar de monitorear el certificado de relleno
+  ansible.builtin.command:
+    cmd: "getcert stop-tracking -f {{ jumpserver_config_dir }}/nginx/cert/server.crt"
+  when:
+    - jumpserver_cert_emitir | bool
+    - "'Request ID' in jumpserver_getcert.stdout"
+  tags: [jumpserver, certificado]
+
+- name: Quitar el certificado y la clave de relleno
+  ansible.builtin.file:
+    path: "{{ jumpserver_config_dir }}/nginx/cert/{{ item }}"
+    state: absent
+  loop: [server.crt, server.key]
+  when: jumpserver_cert_emitir | bool
+  tags: [jumpserver, certificado]
+
+- name: Pedir el certificado a la CA de FreeIPA
+  ansible.builtin.command:
+    argv:
+      - ipa-getcert
+      - request
+      - -w
+      - -f
+      - "{{ jumpserver_config_dir }}/nginx/cert/server.crt"
+      - -k
+      - "{{ jumpserver_config_dir }}/nginx/cert/server.key"
+      - -K
+      - "HTTP/{{ jumpserver_fqdn }}"
+      - -N
+      - "CN={{ jumpserver_fqdn }}"
+      - -D
+      - "{{ jumpserver_hostname }}"
+      - -D
+      - "{{ jumpserver_fqdn }}"
+      - -C
+      - /usr/local/sbin/jumpserver-cert-hook
+  when: (jumpserver_cert_emitir | bool) or ('Request ID' not in jumpserver_getcert.stdout)
+  tags: [jumpserver, certificado]
+
+- name: Esperar a que la CA de FreeIPA emita el certificado
+  ansible.builtin.command:
+    cmd: "openssl x509 -in {{ jumpserver_config_dir }}/nginx/cert/server.crt -noout -issuer -nameopt RFC2253"
+  register: jumpserver_cert_nuevo
+  changed_when: false
+  failed_when: false
+  until: >-
+    (jumpserver_cert_nuevo.stdout | trim | regex_replace('^issuer=', ''))
+    == (jumpserver_ca_sujeto.stdout | trim | regex_replace('^subject=', ''))
+  retries: 24
+  delay: 5
+  tags: [jumpserver, certificado]
+
+- name: Recargar nginx con el certificado nuevo
+  ansible.builtin.command:
+    cmd: docker exec jms_web nginx -s reload
+  when: jumpserver_cert_emitir | bool
+  tags: [jumpserver, certificado]
+
+
+#  HTTPS
+- name: Activar HTTPS en la configuracion de JumpServer
+  ansible.builtin.lineinfile:
+    path: "{{ jumpserver_config_dir }}/config.txt"
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+  loop:
+    - { regexp: '^#?\s*HTTPS_PORT=', line: 'HTTPS_PORT=443' }
+    - { regexp: '^#?\s*SERVER_NAME=', line: 'SERVER_NAME={{ jumpserver_hostname }}' }
+    - { regexp: '^#?\s*SSL_CERTIFICATE=', line: 'SSL_CERTIFICATE=server.crt' }
+    - { regexp: '^#?\s*SSL_CERTIFICATE_KEY=', line: 'SSL_CERTIFICATE_KEY=server.key' }
+    - { regexp: '^#?\s*DOMAINS=', line: 'DOMAINS="{{ jumpserver_hostname }}:443"' }
+  loop_control:
+    label: "{{ item.line }}"
+  notify: jumpserver configuracion cambiada
+  tags: [jumpserver, https]
+
+- name: Aplicar los cambios pendientes
+  ansible.builtin.meta: flush_handlers
+  tags: [jumpserver, https]
+
+#  Verificacion
+- name: Esperar a que JumpServer responda por HTTPS
+  ansible.builtin.uri:
+    url: "https://{{ jumpserver_hostname }}/api/health/"
+    ca_path: /etc/ipa/ca.crt
+    return_content: true
+  register: jumpserver_salud
+  until: jumpserver_salud.status == 200
+  retries: 30
+  delay: 10
+  tags: [jumpserver, verificacion]
+
+- name: Listar los contenedores de JumpServer
+  ansible.builtin.command:
+    cmd: docker ps --filter name=jms_ --format '{% raw %}{{ .Names }} {{ .Status }}{% endraw %}'
+  register: jumpserver_contenedores
+  changed_when: false
+  tags: [jumpserver, verificacion]
+
+- name: Consultar la hora y el certificado
+  ansible.builtin.shell:
+    cmd: |
+      docker exec jms_core date +%Z
+      echo "---"
+      echo | openssl s_client -connect 127.0.0.1:443 -servername {{ jumpserver_hostname }} 2>/dev/null | openssl x509 -noout -issuer -ext subjectAltName
+  register: jumpserver_detalle
+  changed_when: false
+  tags: [jumpserver, verificacion]
+
+- name: Comprobar el servicio
+  ansible.builtin.assert:
+    that:
+      - jumpserver_contenedores.stdout_lines | length >= 8
+      - jumpserver_contenedores.stdout_lines | reject('search', '\(healthy\)') | list | length == 0
+      - "'Certificate Authority' in jumpserver_detalle.stdout or 'CDG' in jumpserver_detalle.stdout or 'LAB.CDG.UY' in jumpserver_detalle.stdout"
+      - "'DNS:' ~ jumpserver_hostname in jumpserver_detalle.stdout"
+    fail_msg: |
+      Contenedores: {{ jumpserver_contenedores.stdout_lines }}
+      Detalle: {{ jumpserver_detalle.stdout_lines }}
+    success_msg: "JumpServer responde por HTTPS en {{ jumpserver_hostname }} con certificado de la CA de FreeIPA y todos los contenedores sanos"
+  tags: [jumpserver, verificacion]
+
+- name: Mostrar la hora del contenedor y el certificado
+  ansible.builtin.debug:
+    msg: "{{ jumpserver_detalle.stdout_lines }}"
+  tags: [jumpserver, verificacion]
+
+#  Integracion con FreeIPA
+- name: Integracion LDAP con FreeIPA
+  ansible.builtin.import_tasks: ldap.yml
+
+# Maquinas, grupos y permisos
+- name: Maquinas, grupos y permisos
+  ansible.builtin.import_tasks: aprovisionamiento.yml

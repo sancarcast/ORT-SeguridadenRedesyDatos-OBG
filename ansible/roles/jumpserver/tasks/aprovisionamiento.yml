@@ -1,0 +1,299 @@
+---
+# ===========================================
+# Maquinas, grupos y permisos de JumpServer
+# ===========================================
+
+- name: Aprovisionar JumpServer
+  tags: [jumpserver, jumpserver-permisos]
+  block:
+
+    - name: Obtener un token de administracion
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/authentication/auth/"
+        method: POST
+        body_format: json
+        body:
+          username: "{{ jumpserver_admin_usuario }}"
+          password: "{{ hostvars['bastion01'].jumpserver_admin_password }}"
+        status_code: [200, 201]
+        ca_path: /etc/ipa/ca.crt
+        return_content: true
+      register: js_auth
+      no_log: true
+
+    - name: Preparar la cabecera de autenticacion
+      ansible.builtin.set_fact:
+        js_cab:
+          Authorization: "Bearer {{ js_auth.json.token }}"
+      no_log: true
+
+    # ---------------- plataforma ----------------
+    - name: Buscar la plataforma
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/assets/platforms/?name={{ jumpserver_plataforma }}"
+        headers: "{{ js_cab }}"
+        ca_path: /etc/ipa/ca.crt
+        return_content: true
+      register: js_plat
+
+    - name: Fijar el identificador de la plataforma
+      ansible.builtin.set_fact:
+        js_plataforma_id: >-
+          {{ ((js_plat.json.results if js_plat.json.results is defined else js_plat.json)
+              | selectattr('name', 'equalto', jumpserver_plataforma) | list | first).id }}
+
+    # ---------------- nodos ----------------
+    - name: Consultar los nodos
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/assets/nodes/"
+        headers: "{{ js_cab }}"
+        ca_path: /etc/ipa/ca.crt
+        return_content: true
+      register: js_nodos
+
+    - name: Crear los nodos que falten
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/assets/nodes/children/"
+        method: POST
+        headers: "{{ js_cab }}"
+        body_format: json
+        body:
+          value: "{{ item }}"
+        status_code: [200, 201]
+        ca_path: /etc/ipa/ca.crt
+      loop:
+        - "{{ jumpserver_nodo_infra }}"
+        - "{{ jumpserver_nodo_soc }}"
+      when: >-
+        item not in ((js_nodos.json.results if js_nodos.json.results is defined else js_nodos.json)
+        | map(attribute='value') | list)
+
+    - name: Volver a consultar los nodos
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/assets/nodes/"
+        headers: "{{ js_cab }}"
+        ca_path: /etc/ipa/ca.crt
+        return_content: true
+      register: js_nodos2
+
+    - name: Armar el mapa de nodos
+      ansible.builtin.set_fact:
+        js_nodo_id: >-
+          {{ dict(((js_nodos2.json.results if js_nodos2.json.results is defined else js_nodos2.json) | map(attribute='value') | list)
+                  | zip((js_nodos2.json.results if js_nodos2.json.results is defined else js_nodos2.json) | map(attribute='id') | list)) }}
+
+    # ---------------- maquinas ----------------
+    - name: Consultar las maquinas
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/assets/hosts/"
+        headers: "{{ js_cab }}"
+        ca_path: /etc/ipa/ca.crt
+        return_content: true
+      register: js_hosts
+
+    - name: Crear las maquinas que falten
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/assets/hosts/"
+        method: POST
+        headers: "{{ js_cab }}"
+        body_format: json
+        body:
+          name: "{{ item }}"
+          address: "{{ hostvars[item].ansible_host }}"
+          platform: "{{ js_plataforma_id }}"
+          nodes: >-
+            {{ [js_nodo_id[jumpserver_nodo_soc]] if item in groups[jumpserver_grupo_soc_inventario]
+               else [js_nodo_id[jumpserver_nodo_infra]] }}
+          protocols:
+            - { name: ssh, port: "{{ hostvars[item].ansible_port | default(22) | int }}" }
+          is_active: true
+          accounts:
+            - name: jms-admin
+              username: jms-admin
+              secret_type: ssh_key
+              secret: "{{ hostvars['bastion01'].jumpserver_clave_admin }}"
+              privileged: true
+              is_active: true
+            - name: jms-operador
+              username: jms-operador
+              secret_type: ssh_key
+              secret: "{{ hostvars['bastion01'].jumpserver_clave_operador }}"
+              privileged: false
+              is_active: true
+        status_code: [200, 201]
+        ca_path: /etc/ipa/ca.crt
+      loop: "{{ groups['all'] }}"
+      when: >-
+        item not in ((js_hosts.json.results if js_hosts.json.results is defined else js_hosts.json)
+        | map(attribute='name') | list)
+      no_log: true
+
+    # ---------------- grupos de usuarios y usuarios ----------------
+    - name: Consultar los grupos de usuarios
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/users/groups/"
+        headers: "{{ js_cab }}"
+        ca_path: /etc/ipa/ca.crt
+        return_content: true
+      register: js_grupos
+
+    - name: Crear los grupos de usuarios que falten
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/users/groups/"
+        method: POST
+        headers: "{{ js_cab }}"
+        body_format: json
+        body:
+          name: "{{ item.nombre }}"
+        status_code: [200, 201]
+        ca_path: /etc/ipa/ca.crt
+      loop: "{{ jumpserver_grupos }}"
+      loop_control:
+        label: "{{ item.nombre }}"
+      when: >-
+        item.nombre not in ((js_grupos.json.results if js_grupos.json.results is defined else js_grupos.json)
+        | map(attribute='name') | list)
+
+    - name: Consultar los usuarios
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/users/users/"
+        headers: "{{ js_cab }}"
+        ca_path: /etc/ipa/ca.crt
+        return_content: true
+      register: js_usuarios
+
+    # Si la persona todavia no entro nunca, se la crea como usuario de LDAP
+    - name: Crear los usuarios que falten
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/users/users/"
+        method: POST
+        headers: "{{ js_cab }}"
+        body_format: json
+        body:
+          username: "{{ item }}"
+          name: "{{ item }}"
+          email: "{{ item }}@{{ ipa_dominio }}"
+          source: ldap
+          is_active: true
+        status_code: [200, 201]
+        ca_path: /etc/ipa/ca.crt
+      loop: "{{ jumpserver_grupos | map(attribute='usuarios') | flatten | unique | list }}"
+      when: >-
+        item not in ((js_usuarios.json.results if js_usuarios.json.results is defined else js_usuarios.json)
+        | map(attribute='username') | list)
+
+    - name: Volver a consultar grupos y usuarios
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/{{ item }}/"
+        headers: "{{ js_cab }}"
+        ca_path: /etc/ipa/ca.crt
+        return_content: true
+      loop: [users/groups, users/users]
+      register: js_gu
+
+    - name: Armar los mapas de grupos y usuarios
+      ansible.builtin.set_fact:
+        js_grupo_id: >-
+          {{ dict(((js_gu.results[0].json.results if js_gu.results[0].json.results is defined else js_gu.results[0].json) | map(attribute='name') | list)
+                  | zip((js_gu.results[0].json.results if js_gu.results[0].json.results is defined else js_gu.results[0].json) | map(attribute='id') | list)) }}
+        js_usuario_id: >-
+          {{ dict(((js_gu.results[1].json.results if js_gu.results[1].json.results is defined else js_gu.results[1].json) | map(attribute='username') | list)
+                  | zip((js_gu.results[1].json.results if js_gu.results[1].json.results is defined else js_gu.results[1].json) | map(attribute='id') | list)) }}
+
+    - name: Poner a cada persona en su grupo
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/users/groups/{{ js_grupo_id[item.nombre] }}/"
+        method: PATCH
+        headers: "{{ js_cab }}"
+        body_format: json
+        body:
+          users: "{{ item.usuarios | map('extract', js_usuario_id) | list }}"
+        status_code: [200]
+        ca_path: /etc/ipa/ca.crt
+      loop: "{{ jumpserver_grupos }}"
+      loop_control:
+        label: "{{ item.nombre }}"
+
+    # ---------------- permisos ----------------
+    - name: Consultar los permisos
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/perms/asset-permissions/"
+        headers: "{{ js_cab }}"
+        ca_path: /etc/ipa/ca.crt
+        return_content: true
+      register: js_perms
+
+    - name: Crear los permisos que falten
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/perms/asset-permissions/"
+        method: POST
+        headers: "{{ js_cab }}"
+        body_format: json
+        body:
+          name: "{{ item.nombre }}"
+          user_groups: "{{ item.grupos | map('extract', js_grupo_id) | list }}"
+          nodes: "{{ item.nodos | map('extract', js_nodo_id) | list }}"
+          accounts: "{{ item.cuentas }}"
+          protocols: [all]
+          actions: "{{ item.acciones }}"
+          is_active: true
+        status_code: [200, 201]
+        ca_path: /etc/ipa/ca.crt
+      loop: "{{ jumpserver_permisos }}"
+      loop_control:
+        label: "{{ item.nombre }}"
+      when: >-
+        item.nombre not in ((js_perms.json.results if js_perms.json.results is defined else js_perms.json)
+        | map(attribute='name') | list)
+
+#  Verificacion
+- name: Comprobar lo que ve cada persona
+  tags: [jumpserver, jumpserver-permisos, verificacion]
+  block:
+
+    - name: Iniciar sesion como cada persona
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/authentication/auth/"
+        method: POST
+        body_format: json
+        body:
+          username: "{{ item.usuario }}"
+          password: "{{ item.password }}"
+        status_code: [200, 201]
+        ca_path: /etc/ipa/ca.crt
+        return_content: true
+      loop: "{{ jumpserver_verificacion }}"
+      loop_control:
+        label: "{{ item.usuario }}"
+      register: js_sesiones
+      no_log: true
+
+    - name: Consultar las maquinas de cada persona
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/perms/users/self/assets/"
+        headers:
+          Authorization: "Bearer {{ item.json.token }}"
+        ca_path: /etc/ipa/ca.crt
+        return_content: true
+      loop: "{{ js_sesiones.results }}"
+      loop_control:
+        label: "{{ item.item.usuario }}"
+      register: js_vistas
+      no_log: true
+
+    - name: Comprobar que cada persona ve lo que le corresponde
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((item.json.results if item.json.results is defined else item.json) | length)
+            == (item.item.item.esperados | int)
+        fail_msg: >-
+          {{ item.item.item.usuario }} ve
+          {{ ((item.json.results if item.json.results is defined else item.json) | length) }} maquinas
+          y deberia ver {{ item.item.item.esperados }}.
+        success_msg: >-
+          {{ item.item.item.usuario }} ve
+          {{ ((item.json.results if item.json.results is defined else item.json) | map(attribute='name') | sort | join(', ')) }}
+      loop: "{{ js_vistas.results }}"
+      loop_control:
+        label: "{{ item.item.item.usuario }}"

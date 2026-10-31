@@ -1,0 +1,132 @@
+---
+# =============================================================
+#  JumpServer enlazado a FreeIPA por LDAP
+# =============================================================
+
+- name: Crear la cuenta de servicio LDAP en FreeIPA
+  delegate_to: ipa01
+  tags: [jumpserver, jumpserver-ldap]
+  block:
+    - name: Consultar si la cuenta de servicio existe
+      ansible.builtin.command:
+        argv:
+          - ldapsearch
+          - -Y
+          - EXTERNAL
+          - -H
+          - "{{ jumpserver_ldap_ldapi }}"
+          - -b
+          - "{{ jumpserver_ldap_cuenta }}"
+          - -s
+          - base
+          - -LLL
+          - dn
+      register: jumpserver_ldap_existe
+      changed_when: false
+      failed_when: jumpserver_ldap_existe.rc not in [0, 32]
+
+    - name: Crear la cuenta de servicio
+      ansible.builtin.command:
+        argv:
+          - ldapmodify
+          - -Y
+          - EXTERNAL
+          - -H
+          - "{{ jumpserver_ldap_ldapi }}"
+        stdin: |
+          dn: {{ jumpserver_ldap_cuenta }}
+          changetype: add
+          objectclass: account
+          objectclass: simplesecurityobject
+          uid: {{ jumpserver_ldap_cuenta_uid }}
+          userPassword: {{ hostvars['ipa01'].ipa_cuenta_jumpserver_password }}
+          passwordExpirationTime: 20380119031407Z
+          nsIdleTimeout: 0
+      when: jumpserver_ldap_existe.rc == 32
+      no_log: true
+
+# Validacion de certificado
+- name: Dejar la CA de FreeIPA en el directorio de datos del nucleo
+  ansible.builtin.copy:
+    src: /etc/ipa/ca.crt
+    dest: "{{ jumpserver_volumen }}/core/data/ipa-ca.pem"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [jumpserver, jumpserver-ldap]
+
+- name: Configurar el LDAP en JumpServer
+  ansible.builtin.lineinfile:
+    path: "{{ jumpserver_config_dir }}/config.txt"
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+  loop:
+    - { regexp: '^#?\s*AUTH_LDAP=', line: 'AUTH_LDAP=True' }
+    - { regexp: '^#?\s*AUTH_LDAP_SERVER_URI=', line: 'AUTH_LDAP_SERVER_URI={{ jumpserver_ldap_servidor }}' }
+    - { regexp: '^#?\s*AUTH_LDAP_BIND_DN=', line: 'AUTH_LDAP_BIND_DN={{ jumpserver_ldap_cuenta }}' }
+    - { regexp: '^#?\s*AUTH_LDAP_BIND_PASSWORD=', line: 'AUTH_LDAP_BIND_PASSWORD={{ hostvars["ipa01"].ipa_cuenta_jumpserver_password }}' }
+    - { regexp: '^#?\s*AUTH_LDAP_SEARCH_OU=', line: 'AUTH_LDAP_SEARCH_OU={{ jumpserver_ldap_usuarios }}' }
+    - { regexp: '^#?\s*AUTH_LDAP_SEARCH_FILTER=', line: 'AUTH_LDAP_SEARCH_FILTER=(uid=%(user)s)' }
+    - { regexp: '^#?\s*AUTH_LDAP_START_TLS=', line: 'AUTH_LDAP_START_TLS=False' }
+    - { regexp: '^#?\s*AUTH_LDAP_USER_ATTR_MAP=', line: 'AUTH_LDAP_USER_ATTR_MAP={"username":"uid","name":"cn","email":"mail"}' }
+    - { regexp: '^#?\s*LDAPTLS_CACERT=', line: 'LDAPTLS_CACERT={{ jumpserver_ldap_ca }}' }
+  loop_control:
+    label: "{{ item.line | regex_replace('(PASSWORD=).*', '\\1***') }}"
+  notify: jumpserver configuracion cambiada
+  no_log: true
+  tags: [jumpserver, jumpserver-ldap]
+
+- name: Aplicar los cambios pendientes
+  ansible.builtin.meta: flush_handlers
+  tags: [jumpserver, jumpserver-ldap]
+
+- name: Esperar a que JumpServer responda de nuevo
+  ansible.builtin.uri:
+    url: "https://{{ jumpserver_hostname }}/api/health/"
+    ca_path: /etc/ipa/ca.crt
+  register: jumpserver_salud_ldap
+  until: jumpserver_salud_ldap.status == 200
+  retries: 30
+  delay: 10
+  tags: [jumpserver, jumpserver-ldap, verificacion]
+
+# Verificacion
+- name: Probar el enlace LDAP desde el contenedor
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -i
+      - -e
+      - "LDAPTLS_CACERT={{ jumpserver_ldap_ca }}"
+      - jms_core
+      - python
+      - "-"
+    stdin: |
+      import ldap
+      c = ldap.initialize("{{ jumpserver_ldap_servidor }}")
+      c.set_option(ldap.OPT_NETWORK_TIMEOUT, 10)
+      c.simple_bind_s("{{ jumpserver_ldap_cuenta }}", "{{ hostvars['ipa01'].ipa_cuenta_jumpserver_password }}")
+      r = c.search_s("{{ jumpserver_ldap_usuarios }}", ldap.SCOPE_ONELEVEL, "(uid={{ item }})", ["uid", "mail"])
+      print(len(r))
+  loop: "{{ jumpserver_ldap_pruebas }}"
+  register: jumpserver_ldap_prueba
+  changed_when: false
+  failed_when: false
+  no_log: true
+  tags: [jumpserver, jumpserver-ldap, verificacion]
+
+- name: Comprobar el enlace LDAP
+  ansible.builtin.assert:
+    that:
+      - item.rc == 0
+      - item.stdout | trim == '1'
+    fail_msg: >-
+      {{ item.item }}: el enlace LDAP desde el contenedor fallo (codigo {{ item.rc }}).
+      Revisar el firewall de ipa01 (636 desde bastion01), el certificado y la contrasena de la cuenta de servicio.
+    success_msg: "{{ item.item }}: encontrado en FreeIPA desde el contenedor de JumpServer"
+  loop: "{{ jumpserver_ldap_prueba.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  tags: [jumpserver, jumpserver-ldap, verificacion]

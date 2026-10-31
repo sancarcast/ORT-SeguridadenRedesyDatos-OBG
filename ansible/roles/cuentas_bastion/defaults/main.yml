@@ -1,0 +1,15 @@
+---
+# Rol cuentas_bastion
+
+cuentas_bastion_origen: "{{ hostvars['bastion01'].ansible_host }}"
+cuentas_bastion_grupo_ssh: ssh-usuarios
+
+cuentas_bastion:
+  - usuario: jms-admin
+    comentario: "JumpServer - cuenta con privilegios"
+    sudo: true
+    clave_publica: "{{ jumpserver_clave_admin_publica }}"
+  - usuario: jms-operador
+    comentario: "JumpServer - cuenta sin privilegios"
+    sudo: false
+    clave_publica: "{{ jumpserver_clave_operador_publica }}"

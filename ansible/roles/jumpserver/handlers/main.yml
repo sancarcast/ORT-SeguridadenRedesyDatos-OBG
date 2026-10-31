@@ -1,0 +1,13 @@
+---
+# aplicar configuracion jumpserver
+- name: aplicar la configuracion de jumpserver
+  ansible.builtin.command:
+    cmd: ./jmsctl.sh start
+    chdir: "{{ jumpserver_instalador_dir }}"
+  listen: jumpserver configuracion cambiada
+
+# recargar ngnix
+- name: recargar nginx de jumpserver
+  ansible.builtin.command:
+    cmd: docker exec jms_web nginx -s reload
+  listen: jumpserver configuracion cambiada

@@ -1,0 +1,6 @@
+---
+- name: aplicar la configuracion de jumpserver
+  ansible.builtin.command:
+    cmd: ./jmsctl.sh start
+    chdir: "{{ jumpserver_instalador_dir }}"
+  listen: jumpserver configuracion cambiada
