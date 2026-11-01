@@ -138,7 +138,7 @@ descifrarlo. Tampoco los archivos vault.yml. Hay que empezar de cero:
 
 ```
 vm          zona   ip gestion    ip zona       funcion
-bastion01   mgmt   10.10.10.42   -             bastion (jumpserver, pendiente)
+bastion01   mgmt   10.10.10.42   -             bastion (jumpserver)
 ipa01       app    10.10.10.11   10.10.30.11   freeipa (ldap, kerberos, ca, dns)
 kc01        app    10.10.10.12   10.10.30.12   keycloak
 srv01       app    10.10.10.21   10.10.30.21   servidor de ejemplo
@@ -146,7 +146,7 @@ srv02       app    10.10.10.22   10.10.30.22   servidor de ejemplo
 wazuh01     soc    10.10.10.31   10.10.20.11   siem (wazuh todo en uno)
 auto01      soc    10.10.10.32   10.10.20.12   automatizacion, n8n, ia (pendiente)
 gvm01       soc    10.10.10.33   10.10.20.13   greenbone (pendiente)
-nb01        dmz    10.10.10.41   10.10.40.11   netbird (pendiente)
+nb01        dmz    10.10.10.41   10.10.40.11   vpn (netbird)
 dns01       dmz    10.10.10.43   10.10.40.12   dns recursivo con dnssec (unbound)
 ```
 
@@ -167,9 +167,11 @@ hecho:      hardening de las 9 vms, dns de tres saltos, freeipa (usuarios, hbac,
             wazuh (servidor, agentes en todas las vms, eventos de login de ssh, keycloak,
             kerberos y nftables en el dashboard),
             docker en bastion01 y nb01 (firewall y kernel preparados, salida de contenedores probada),
-            bastion (jumpserver vinculado a freeipa, permisos por rol: adm.infra y op.soc ven maquinas distintas)
-pendiente:  vpn (netbird), mfa en jumpserver, casos de uso y respuestas activas,
-            threat intel, greenbone, congelamiento y redespliegue desde cero
+            bastion (jumpserver vinculado a freeipa, permisos por rol: adm.infra y op.soc ven maquinas distintas),
+            vpn (netbird con keycloak y totp; el bastion solo se alcanza con la vpn conectada)
+pendiente:  mfa en jumpserver, casos de uso y respuestas activas de wazuh, vulnerabilidades (wazuh),
+            n8n e ia, threat intel, automatizar la config de netbird, proxy de keycloak en la dmz,
+            congelamiento y redespliegue desde cero
 ```
 
 ---
@@ -298,6 +300,9 @@ ansible-playbook playbooks/06-keycloak.yml
 ansible-playbook playbooks/07-wazuh.yml
 ansible-playbook playbooks/08-contenedores.yml
 ansible-playbook playbooks/09-bastion.yml
+ansible-playbook playbooks/10-vpn.yml --tags netbird
+# ... pasos manuales en el dashboard de netbird (ver mas abajo), despues:
+ansible-playbook playbooks/10-vpn.yml --tags netbird-agente
 ```
 
 - **01**: hardening de las 9 vms, incluye el dns recursivo (dns01)
@@ -310,6 +315,10 @@ ansible-playbook playbooks/09-bastion.yml
 - **09**: el bastion. Primero las cuentas `jms-admin` y `jms-operador` en todas las maquinas y despues jumpserver:
   instalacion, certificado de la ca de freeipa, https, enlace ldap, maquinas, grupos y permisos. Al final
   comprueba por la api que adm.infra ve las 10 maquinas y op.soc las 3 del soc. Tarda varios minutos la primera vez
+- **10**: la vpn, en dos tandas. `--tags netbird` levanta el servidor en nb01 (netbird, dashboard y caddy, con
+  certificado de la ca de freeipa). Despues hay pasos MANUALES en el dashboard (secciones de abajo) y recien
+  entonces `--tags netbird-agente`, que une bastion01 a la vpn con una clave de configuracion. Con el 10
+  aplicado, el bastion solo se alcanza con la vpn conectada
 
 Los playbooks 02, 03 y 05 son operaciones puntuales, no forman parte del despliegue (seccion 10)
 
@@ -359,6 +368,50 @@ for c in admin operador; do
 done
 ```
 
+**Secretos de la vpn (una sola vez)**
+
+Desde `ansible/`. La contrasena del dueno y su hash bcrypt tienen que salir de la misma contrasena (el servidor
+guarda el campo tal cual como hash). Hace falta `htpasswd` (apache2-utils). Cada comando se pega por separado:
+
+```bash
+d=inventory/host_vars/nb01
+openssl rand -base64 32 | tr -d '\n' | ansible-vault encrypt_string --stdin-name netbird_store_key  > $d/netbird_store_key.yml
+openssl rand -base64 32 | tr -d '\n' | ansible-vault encrypt_string --stdin-name netbird_cookie_key > $d/netbird_cookie_key.yml
+tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 32 | ansible-vault encrypt_string --stdin-name netbird_auth_secret > $d/netbird_auth_secret.yml
+
+PW=$(tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 24)
+printf %s "$PW" | ansible-vault encrypt_string --stdin-name netbird_owner_password > $d/netbird_owner_password.yml
+printf %s "$(htpasswd -nbBC 10 '' "$PW" | tr -d ':\n')" | ansible-vault encrypt_string --stdin-name netbird_owner_password_hash > $d/netbird_owner_password_hash.yml
+unset PW
+
+tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 40 \
+  | ansible-vault encrypt_string --stdin-name netbird_keycloak_client_secret \
+  > inventory/host_vars/kc01/netbird_keycloak_client_secret.yml
+```
+
+Las imagenes del servidor y del dashboard se fijan por resumen en `inventory/host_vars/nb01/netbird.yml`
+(se obtienen con `docker image ls --digests` en nb01, despues de que el servidor las haya bajado una vez):
+`netbird_imagen_servidor: "netbirdio/netbird-server@sha256:..."` y `netbird_imagen_dashboard: "netbirdio/dashboard@sha256:..."`
+
+**Pasos manuales en el dashboard de netbird (despues de `10-vpn.yml --tags netbird`)**
+
+Se entra a https://vpn.lab.cdg.uy como dueno local (`admin@lab.cdg.uy`, contrasena `netbird_owner_password`). En este
+orden, porque las restricciones de acceso van al final:
+
+1. Settings, Identity Providers: agregar Keycloak como Generic OIDC (client id `netbird`, secreto
+   `netbird_keycloak_client_secret`, issuer `https://sso.lab.cdg.uy/realms/cdg`). Comparar la Redirect URL que muestra
+   con `https://vpn.lab.cdg.uy/oauth2/callback`
+2. En una ventana privada, entrar con `adm.infra` por Keycloak (pide totp) y despues con `op.soc`. Quedan esperando aprobacion
+3. Como dueno: aprobarlos, `adm.infra` como Admin y `op.soc` como User
+4. Access Control, Policies: eliminar la politica Default (todos con todos)
+5. Settings, Groups: activar la sincronizacion de grupos (claim `groups`) y la propagacion de grupos a los dispositivos.
+   Dejar VACIA la lista de grupos permitidos: deja afuera al dueno local y bloquea el dashboard
+6. Crear el grupo `bastion`, y en Setup Keys una clave reutilizable (5 usos, 30 dias, sin ephemeral peers ni extra DNS labels)
+   con el grupo automatico `bastion`. Guardarla en Vault: `netbird_setup_key` en `inventory/host_vars/bastion01/`
+7. Access Control: dos politicas, `admins-al-bastion` (`grp-adm-infra` hacia `bastion`, tcp 443 y 2222) y
+   `soc-al-bastion-web` (`grp-op-soc` hacia `bastion`, tcp 443). Sin controles de postura
+8. Correr `10-vpn.yml --tags netbird-agente` y revocar la clave de configuracion
+
 Comprobar que no falta ningun secreto (sin salida = estan todos):
 
 ```bash
@@ -373,6 +426,10 @@ for v in jumpserver_admin_password jumpserver_clave_admin jumpserver_clave_opera
   ansible bastion01 -m debug -a "var=$v" | grep -q "NOT DEFINED" && echo "FALTA: $v"
 done
 ansible ipa01 -m debug -a "var=ipa_cuenta_jumpserver_password" | grep -q "NOT DEFINED" && echo "FALTA: ipa_cuenta_jumpserver_password"
+for v in netbird_auth_secret netbird_store_key netbird_cookie_key netbird_owner_password netbird_owner_password_hash; do
+  ansible nb01 -m debug -a "var=$v" | grep -q "NOT DEFINED" && echo "FALTA: $v"
+done
+ansible kc01 -m debug -a "var=netbird_keycloak_client_secret" | grep -q "NOT DEFINED" && echo "FALTA: netbird_keycloak_client_secret"
 ```
 
 La segunda corrida de cada playbook tiene que dar changed=0. La unica excepcion es la primera del 06:
@@ -467,6 +524,19 @@ ssh-keygen -f ~/.ssh/known_hosts -R <ip>
   uno autofirmado `CN=localhost`). El rol lo descarta y espera a que el emisor sea la ca de freeipa
 - **JumpServer, pendiente**: el segundo factor (mfa) del bastion. Antes de activarlo hay que cambiar como el
   rol se autentica contra la api, o el 09 deja de funcionar (docs/adr/ADR-022)
+- **VPN, dashboard a mano**: el proveedor keycloak, las aprobaciones, los grupos, las politicas y la clave de
+  configuracion se hacen en el dashboard y no estan automatizados. Hay que seguir los pasos de arriba en orden
+  (docs/adr/ADR-023)
+- **VPN, grupos permitidos**: dejar vacia la lista de "allow groups" de la sincronizacion de grupos. Con grupos el
+  dueno local queda afuera y el dashboard queda cargando para siempre
+- **VPN, dueno de netbird**: solo se crea con la base de datos vacia y su contrasena va como hash bcrypt. Para
+  corregirlo: `docker compose down -v` en /opt/netbird de nb01 y volver a correr `10-vpn.yml --tags netbird`
+- **VPN, proxy**: es caddy y no nginx. nginx 1.22 retiene las cabeceras gRPC y el cliente nunca conecta. El rol lo
+  verifica con una llamada gRPC de prueba
+- **VPN, primer registro**: si un cliente queda en "Connecting" o `netbird status` se cuelga, reiniciar el servicio
+  (`systemctl restart netbird` en linux, `Restart-Service netbird` en windows). Los registros del cliente estan en
+  /var/log/netbird/client.log (linux) y C:\ProgramData\Netbird\client.log (windows)
+- **VPN, clave de configuracion**: se revoca despues del primer registro. Un redespliegue necesita una nueva
 
 
 ---
@@ -482,7 +552,7 @@ ssh-keygen -f ~/.ssh/known_hosts -R <ip>
 7. `dns_recursivo` - unbound con dnssec, solo en dns01
 
 Despues, en el 04: `freeipa_server`, `freeipa_client` y `freeipa_dominio`, en ese orden. En el 06:
-`keycloak` y `keycloak_realm`. En el 07: `wazuh_server` y `wazuh_agent`. En el 08: `docker_host`. En el 09: `cuentas_bastion` (todos los hosts) y `jumpserver`.
+`keycloak` y `keycloak_realm`. En el 07: `wazuh_server` y `wazuh_agent`. En el 08: `docker_host`. En el 09: `cuentas_bastion` (todos los hosts) y `jumpserver`. En el 10: `netbird_server` (nb01) y `netbird_agente` (bastion01).
 
 Si se aplica el firewall antes que base, el host queda aislado: la ruta todavia apunta
 al NAT y el firewall bloquea esa interfaz.
@@ -557,9 +627,22 @@ ansible kc01 -m debug -a "var=keycloak_admin_santiago_password"
 ansible kc01 -m debug -a "var=keycloak_admin_claudio_password"
 ```
 
+**VPN (netbird) desde Windows**
+
+El equipo tiene que confiar en la ca de freeipa en el almacen de la MAQUINA, no solo en el del usuario (el
+servicio de netbird corre como el sistema). Sin eso el cliente dice "The NetBird daemon is not responding" y el
+registro muestra x509 unknown authority. Los comandos estan en `docs/cliente-vpn-windows.txt`: la ca se baja
+directo de ipa01 con ansible, se copia a windows y se importa en `Cert:\LocalMachine\Root`. Cada despliegue desde
+cero crea una ca nueva: antes de importarla hay que quitar la anterior (esta en el mismo archivo)
+
+Tambien hace falta en el archivo hosts de windows `10.10.10.41 vpn.lab.cdg.uy` y `10.10.10.12 sso.lab.cdg.uy`. El
+cliente se conecta con `netbird up --management-url https://vpn.lab.cdg.uy`: se abre el navegador, se ingresa con la
+cuenta de freeipa (keycloak pide el totp) y el equipo aparece en Peers en https://vpn.lab.cdg.uy
+
 **JumpServer (bastion)**
 
-1. Agregar `10.10.10.42 bastion.lab.cdg.uy` al archivo hosts de windows
+1. Conectar la vpn (ver arriba) y agregar al archivo hosts de windows la direccion del bastion en la vpn, la que figura
+   en Peers del dashboard de netbird (hoy `100.117.17.139 bastion.lab.cdg.uy`). El bastion no se alcanza sin la vpn
 2. Abrir `https://bastion.lab.cdg.uy` e ingresar con la cuenta de freeipa: `adm.infra` o `op.soc`
    (contrasenas `ipa_pwd_adm_infra` e `ipa_pwd_op_soc`). En el espacio de trabajo aparecen los nodos
    Infraestructura y SOC: `adm.infra` ve las 10 maquinas y `op.soc` las 3 del soc
@@ -607,6 +690,11 @@ Permisos de activos, editar `op-soc-soc` y agregar el activo (o moverlo al nodo 
 instante pero no queda en el repositorio: hay que reflejarlo en `jumpserver_permisos` y en el HBAC de freeipa
 (`freeipa_dominio`), o se pierde al redesplegar. El rol solo crea lo que falta, no actualiza lo existente
 (docs/adr/ADR-022)
+
+**NetBird, subir de version o renovar el certificado**: para el servidor, cambiar el resumen de la imagen en
+`inventory/host_vars/nb01/netbird.yml` y correr `10-vpn.yml --tags netbird`. El certificado del proxy se vuelve a emitir
+solo cuando faltan menos de 30 dias, al volver a correr ese mismo playbook. Para ver el estado de la red:
+`netbird status` en bastion01 y Peers en el dashboard (docs/adr/ADR-023)
 
 **Recrear las vms**
 
