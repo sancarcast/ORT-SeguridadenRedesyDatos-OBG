@@ -1,7 +1,7 @@
 ---
-# ======================
+# ====================
 #  Rol netbird_server
-# ======================
+# ====================
 
 - name: Comprobar los datos que el rol necesita
   ansible.builtin.assert:
@@ -25,7 +25,6 @@
   tags: [netbird]
 
 #  FreeIPA: alias DNS, servicio y CA
-
 - name: Registrar el nombre y el servicio en FreeIPA
   delegate_to: ipa01
   tags: [netbird, certificado]
@@ -49,7 +48,6 @@
         cmd: "ipa dnsrecord-add {{ ipa_dominio }} {{ netbird_nombre | regex_replace('\\..*$', '') }} --cname-rec={{ inventory_hostname }}.{{ ipa_dominio }}."
       when: netbird_dns.rc != 0
 
-    # nb01 no esta en el dominio, se registra solo el nombre, sin clave de host
     - name: Consultar la entrada de host del nombre
       ansible.builtin.command:
         cmd: "ipa host-show {{ netbird_nombre }}"
@@ -105,14 +103,13 @@
   when: netbird_ca_copia.changed
   tags: [netbird, certificado]
 
-
-#  Certificado de nginx
-- name: Instalar nginx
+#  Certificado del proxy
+- name: Instalar openssl
   ansible.builtin.apt:
-    name: [nginx, openssl]
+    name: openssl
     state: present
     lock_timeout: 300
-  tags: [netbird, nginx]
+  tags: [netbird, certificado]
 
 - name: Crear el directorio de TLS
   ansible.builtin.file:
@@ -217,56 +214,7 @@
         owner: root
         group: root
         mode: "0644"
-      notify: netbird nginx cambiado
-
-#  nginx
-- name: Ocultar la version de nginx
-  ansible.builtin.copy:
-    dest: /etc/nginx/conf.d/seguridad.conf
-    owner: root
-    group: root
-    mode: "0644"
-    content: "server_tokens off;\n"
-  notify: netbird nginx cambiado
-  tags: [netbird, nginx]
-
-- name: Quitar el sitio por defecto de nginx
-  ansible.builtin.file:
-    path: /etc/nginx/sites-enabled/default
-    state: absent
-  notify: netbird nginx cambiado
-  tags: [netbird, nginx]
-
-- name: Desplegar el sitio de NetBird
-  ansible.builtin.template:
-    src: nginx-netbird.conf.j2
-    dest: /etc/nginx/sites-available/netbird
-    owner: root
-    group: root
-    mode: "0644"
-  notify: netbird nginx cambiado
-  tags: [netbird, nginx]
-
-- name: Habilitar el sitio de NetBird
-  ansible.builtin.file:
-    src: /etc/nginx/sites-available/netbird
-    dest: /etc/nginx/sites-enabled/netbird
-    state: link
-  notify: netbird nginx cambiado
-  tags: [netbird, nginx]
-
-- name: Comprobar la configuracion de nginx
-  ansible.builtin.command:
-    cmd: nginx -t
-  changed_when: false
-  tags: [netbird, nginx]
-
-- name: Habilitar y arrancar nginx
-  ansible.builtin.systemd:
-    name: nginx
-    enabled: true
-    state: started
-  tags: [netbird, nginx]
+      notify: netbird proxy cambiado
 
 #  NetBird
 - name: Crear el directorio de NetBird
@@ -289,6 +237,7 @@
     - { src: docker-compose.yml.j2, dest: docker-compose.yml, modo: "0644" }
     - { src: config.yaml.j2, dest: config.yaml, modo: "0600" }
     - { src: dashboard.env.j2, dest: dashboard.env, modo: "0644" }
+    - { src: Caddyfile.j2, dest: Caddyfile, modo: "0644" }
   loop_control:
     label: "{{ item.dest }}"
   notify: netbird configuracion cambiada
@@ -316,6 +265,7 @@
   delay: 5
   tags: [netbird, verificacion]
 
+
 #  Verificacion
 - name: Consultar los reinicios de los contenedores
   ansible.builtin.command:
@@ -338,13 +288,41 @@
   changed_when: false
   tags: [netbird, verificacion]
 
-- name: Consultar el certificado que presenta nginx
+- name: Consultar el certificado que presenta el proxy
   ansible.builtin.shell:
     cmd: >-
       echo | openssl s_client -connect 127.0.0.1:443 -servername {{ netbird_nombre }} 2>/dev/null
       | openssl x509 -noout -issuer -enddate -ext subjectAltName
-  register: netbird_cert_nginx
+  register: netbird_cert_proxy
   changed_when: false
+  tags: [netbird, verificacion]
+
+- name: Probar que el proxy pasa las cabeceras de una llamada gRPC con flujo abierto
+  ansible.builtin.command:
+    argv:
+      - curl
+      - -sS
+      - -i
+      - -N
+      - --http2
+      - -m
+      - "6"
+      - -X
+      - POST
+      - -H
+      - "content-type: application/grpc"
+      - -H
+      - "te: trailers"
+      - -H
+      - "x-wiretrustee-peer-id: verificacion-ansible"
+      - --resolve
+      - "{{ netbird_nombre }}:443:127.0.0.1"
+      - --cacert
+      - /usr/local/share/ca-certificates/ipa-ca.crt
+      - "https://{{ netbird_nombre }}/signalexchange.SignalExchange/ConnectStream"
+  register: netbird_grpc
+  changed_when: false
+  failed_when: netbird_grpc.rc not in [0, 28]
   tags: [netbird, verificacion]
 
 - name: Comprobar el servicio
@@ -352,15 +330,17 @@
     that:
       - netbird_reinicios.stdout_lines | select('search', ' 0$') | list | length == 2
       - ('"issuer":"https://' ~ netbird_nombre ~ '/oauth2"') in (netbird_https.stdout | replace(' ', '') | replace('\n', ''))
-      - "'DNS:' ~ netbird_nombre in netbird_cert_nginx.stdout"
+      - "'DNS:' ~ netbird_nombre in netbird_cert_proxy.stdout"
+      - "'x-wiretrustee-peer-registered: 1' in netbird_grpc.stdout"
     fail_msg: |
       Reinicios: {{ netbird_reinicios.stdout_lines }}
       HTTPS: {{ netbird_https.stdout[:300] }}
-      Certificado: {{ netbird_cert_nginx.stdout_lines }}
+      Certificado: {{ netbird_cert_proxy.stdout_lines }}
+      gRPC: {{ netbird_grpc.stdout_lines }}
     success_msg: "NetBird responde por HTTPS en {{ netbird_nombre }}, sin reinicios y con certificado de la CA de FreeIPA"
   tags: [netbird, verificacion]
 
 - name: Mostrar el certificado
   ansible.builtin.debug:
-    msg: "{{ netbird_cert_nginx.stdout_lines }}"
+    msg: "{{ netbird_cert_proxy.stdout_lines }}"
   tags: [netbird, verificacion]

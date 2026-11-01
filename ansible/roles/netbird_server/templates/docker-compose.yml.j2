@@ -21,12 +21,28 @@ services:
     volumes:
       - netbird_data:/var/lib/netbird
       - ./config.yaml:/etc/netbird/config.yaml:ro
-      # La CA de FreeIPA, para validar el certificado de Keycloak
       - /usr/local/share/ca-certificates/ipa-ca.crt:/etc/ssl/certs/ipa-ca.pem:ro
     environment:
-      # geolocalizacion desactivada
       - NB_DISABLE_GEOLOCATION=true
     command: ["--config", "/etc/netbird/config.yaml"]
+
+  # Proxy inverso
+  caddy:
+    image: {{ netbird_imagen_caddy }}
+    container_name: netbird-caddy
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - {{ netbird_tls_dir }}:/etc/caddy/tls:ro
+    tmpfs:
+      - /data
+      - /config
 
 volumes:
   netbird_data:

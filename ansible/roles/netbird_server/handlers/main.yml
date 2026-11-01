@@ -1,9 +1,9 @@
 ---
-- name: recargar nginx
-  ansible.builtin.systemd:
-    name: nginx
-    state: reloaded
-  listen: netbird nginx cambiado
+- name: recrear caddy
+  ansible.builtin.command:
+    cmd: docker compose up -d --force-recreate caddy
+    chdir: "{{ netbird_dir }}"
+  listen: netbird proxy cambiado
 
 - name: reiniciar netbird
   ansible.builtin.command:

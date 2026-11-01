@@ -1,0 +1,11 @@
+# Copiar el certificado a maquina local
+
+ansible ipa01 -b -m fetch -a "src=/etc/ipa/ca.crt dest=/tmp/ipa-ca.crt flat=yes"
+cp /tmp/ipa-ca.crt /mnt/c/Users/Public/ipa-ca.crt
+
+# Importarlo en Powershell y probarlo
+
+Import-Certificate -FilePath C:\Users\Public\ipa-ca.crt -CertStoreLocation Cert:\LocalMachine\Root
+Restart-Service netbird
+Start-Sleep 5
+& "C:\Program Files\NetBird\netbird.exe" up --management-url https://vpn.lab.cdg.uy

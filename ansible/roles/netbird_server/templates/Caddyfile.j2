@@ -1,0 +1,41 @@
+# Gestionado por Ansible (rol netbird_server)
+{
+	admin off
+	auto_https off
+}
+
+{{ netbird_nombre }}:443 {
+	tls /etc/caddy/tls/vpn.crt /etc/caddy/tls/vpn.key
+	header Strict-Transport-Security "max-age=31536000"
+
+	log {
+		output stdout
+	}
+
+	# gRPC
+	@grpc path /signalexchange.SignalExchange/* /management.ManagementService/* /management.ProxyService/*
+	handle @grpc {
+		reverse_proxy h2c://127.0.0.1:8081 {
+			flush_interval -1
+		}
+	}
+
+	# WebSocket
+	@ws path /relay* /ws-proxy/*
+	handle @ws {
+		reverse_proxy 127.0.0.1:8081 {
+			flush_interval -1
+		}
+	}
+
+	# API y OAuth2
+	@api path /api/* /oauth2/*
+	handle @api {
+		reverse_proxy 127.0.0.1:8081
+	}
+
+	# Dashboard
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
+}
