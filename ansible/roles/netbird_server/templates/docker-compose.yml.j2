@@ -1,0 +1,39 @@
+# Gestionado por Ansible (rol netbird_server)
+services:
+  dashboard:
+    image: {{ netbird_imagen_dashboard }}
+    container_name: netbird-dashboard
+    restart: unless-stopped
+    networks: [netbird]
+    ports:
+      - '127.0.0.1:8080:80'
+    env_file:
+      - ./dashboard.env
+
+  netbird-server:
+    image: {{ netbird_imagen_servidor }}
+    container_name: netbird-server
+    restart: unless-stopped
+    networks: [netbird]
+    ports:
+      - '127.0.0.1:8081:80'
+      - '3478:3478/udp'
+    volumes:
+      - netbird_data:/var/lib/netbird
+      - ./config.yaml:/etc/netbird/config.yaml:ro
+      # La CA de FreeIPA, para validar el certificado de Keycloak
+      - /usr/local/share/ca-certificates/ipa-ca.crt:/etc/ssl/certs/ipa-ca.pem:ro
+    environment:
+      # geolocalizacion desactivada
+      - NB_DISABLE_GEOLOCATION=true
+    command: ["--config", "/etc/netbird/config.yaml"]
+
+volumes:
+  netbird_data:
+
+networks:
+  netbird:
+    ipam:
+      config:
+        - subnet: {{ netbird_subred }}
+          gateway: {{ netbird_gateway }}

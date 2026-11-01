@@ -1,0 +1,86 @@
+---
+# ================================
+#  Cliente de NetBird en el realm
+# ================================
+- name: Cliente de NetBird
+  tags: [keycloak-realm, keycloak-netbird]
+  module_defaults:
+    group/community.general.keycloak:
+      auth_keycloak_url: "{{ kcr_url }}"
+      auth_realm: master
+      auth_client_id: admin-cli
+      auth_username: "{{ kcr_admin_usuario }}"
+      auth_password: "{{ keycloak_ansible_password }}"
+      validate_certs: true
+  block:
+
+    - name: Crear el cliente de NetBird
+      community.general.keycloak_client:
+        realm: "{{ kcr_realm }}"
+        client_id: "{{ kcr_netbird_client_id }}"
+        name: "NetBird (VPN)"
+        description: "Inicio de sesion de la VPN. Los roles viajan en el claim groups."
+        enabled: true
+        protocol: openid-connect
+        public_client: false
+        secret: "{{ netbird_keycloak_client_secret }}"
+        standard_flow_enabled: true
+        implicit_flow_enabled: false
+        direct_access_grants_enabled: false
+        service_accounts_enabled: false
+        full_scope_allowed: true
+        root_url: "https://{{ kcr_netbird_nombre }}"
+        redirect_uris:
+          - "https://{{ kcr_netbird_nombre }}/oauth2/callback"
+        web_origins:
+          - "https://{{ kcr_netbird_nombre }}"
+        attributes:
+          # Redireccion al hacer logout
+          post.logout.redirect.uris: "https://{{ kcr_netbird_nombre }}/oauth2/logout/callback"
+        protocol_mappers:
+          - name: grupos
+            protocol: openid-connect
+            protocolMapper: oidc-usermodel-realm-role-mapper
+            config:
+              claim.name: groups
+              multivalued: "true"
+              jsonType.label: String
+              id.token.claim: "true"
+              access.token.claim: "true"
+              userinfo.token.claim: "true"
+        state: present
+      no_log: true
+
+    - name: Obtener un token de administracion
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/realms/master/protocol/openid-connect/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          client_id: admin-cli
+          grant_type: password
+          username: "{{ kcr_admin_usuario }}"
+          password: "{{ keycloak_ansible_password }}"
+        return_content: true
+      register: kcr_token_netbird
+      no_log: true
+      tags: [verificacion]
+
+    - name: Consultar el cliente
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/admin/realms/{{ kcr_realm }}/clients?clientId={{ kcr_netbird_client_id }}"
+        headers:
+          Authorization: "Bearer {{ kcr_token_netbird.json.access_token }}"
+        return_content: true
+      register: kcr_cliente_netbird
+      tags: [verificacion]
+
+    - name: Comprobar el cliente
+      ansible.builtin.assert:
+        that:
+          - kcr_cliente_netbird.json | length == 1
+          - kcr_cliente_netbird.json[0].protocolMappers | selectattr('name', 'equalto', 'grupos') | list | length == 1
+          - kcr_cliente_netbird.json[0].fullScopeAllowed
+        fail_msg: "El cliente {{ kcr_netbird_client_id }} no existe o le falta el mapeador de grupos"
+        success_msg: "Cliente {{ kcr_netbird_client_id }} creado, con el mapeador de grupos"
+      tags: [verificacion]

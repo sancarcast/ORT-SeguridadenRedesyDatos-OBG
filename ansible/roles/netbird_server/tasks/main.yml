@@ -1,0 +1,366 @@
+---
+# ======================
+#  Rol netbird_server
+# ======================
+
+- name: Comprobar los datos que el rol necesita
+  ansible.builtin.assert:
+    that:
+      - netbird_imagen_servidor is search('@sha256:')
+      - netbird_imagen_dashboard is search('@sha256:')
+      - netbird_auth_secret | length >= 24
+      - netbird_store_key | length == 44
+      - netbird_cookie_key | length == 44
+      - netbird_owner_password | length >= 16
+      - netbird_owner_password_hash is match('^\\$2[aby]\\$[0-9]{2}\\$')
+      - netbird_owner_password_hash | length == 60
+      - firewall_docker | default(false) | bool
+      - netbird_subred in (firewall_docker_subredes | default([]))
+    fail_msg: >-
+      Faltan datos en inventory/host_vars/nb01. Las imagenes van por resumen
+      (netbird_imagen_servidor y netbird_imagen_dashboard con @sha256:), los cuatro
+      secretos en Vault (los dos de clave, de 44 caracteres en base64, y la contrasena del
+      dueno con su hash bcrypt de 60 caracteres) y la subred
+      {{ netbird_subred }} en firewall_docker_subredes (ADR-010).
+  tags: [netbird]
+
+#  FreeIPA: alias DNS, servicio y CA
+
+- name: Registrar el nombre y el servicio en FreeIPA
+  delegate_to: ipa01
+  tags: [netbird, certificado]
+  block:
+    - name: Obtener un ticket de administracion
+      ansible.builtin.command:
+        cmd: kinit admin
+        stdin: "{{ hostvars['ipa01'].ipa_admin_password }}"
+      changed_when: false
+      no_log: true
+
+    - name: Consultar el alias DNS de la VPN
+      ansible.builtin.command:
+        cmd: "ipa dnsrecord-show {{ ipa_dominio }} {{ netbird_nombre | regex_replace('\\..*$', '') }}"
+      register: netbird_dns
+      changed_when: false
+      failed_when: false
+
+    - name: Crear el alias DNS de la VPN
+      ansible.builtin.command:
+        cmd: "ipa dnsrecord-add {{ ipa_dominio }} {{ netbird_nombre | regex_replace('\\..*$', '') }} --cname-rec={{ inventory_hostname }}.{{ ipa_dominio }}."
+      when: netbird_dns.rc != 0
+
+    # nb01 no esta en el dominio, se registra solo el nombre, sin clave de host
+    - name: Consultar la entrada de host del nombre
+      ansible.builtin.command:
+        cmd: "ipa host-show {{ netbird_nombre }}"
+      register: netbird_host
+      changed_when: false
+      failed_when: false
+
+    - name: Crear la entrada de host del nombre
+      ansible.builtin.command:
+        cmd: "ipa host-add {{ netbird_nombre }} --force"
+      when: netbird_host.rc != 0
+
+    - name: Consultar el servicio HTTP
+      ansible.builtin.command:
+        cmd: "ipa service-show HTTP/{{ netbird_nombre }}"
+      register: netbird_srv
+      changed_when: false
+      failed_when: false
+
+    - name: Crear el servicio HTTP
+      ansible.builtin.command:
+        cmd: "ipa service-add HTTP/{{ netbird_nombre }}"
+      when: netbird_srv.rc != 0
+  always:
+    - name: Destruir el ticket de administracion
+      ansible.builtin.command:
+        cmd: kdestroy -A
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+- name: Leer la CA de FreeIPA
+  ansible.builtin.slurp:
+    src: /etc/ipa/ca.crt
+  delegate_to: ipa01
+  register: netbird_ca
+  tags: [netbird, certificado]
+
+# nb01 confia en la CA de FreeIPA
+- name: Confiar en la CA de FreeIPA
+  ansible.builtin.copy:
+    content: "{{ netbird_ca.content | b64decode }}"
+    dest: /usr/local/share/ca-certificates/ipa-ca.crt
+    owner: root
+    group: root
+    mode: "0644"
+  register: netbird_ca_copia
+  tags: [netbird, certificado]
+
+- name: Actualizar el almacen de certificados
+  ansible.builtin.command:
+    cmd: update-ca-certificates
+  when: netbird_ca_copia.changed
+  tags: [netbird, certificado]
+
+
+#  Certificado de nginx
+- name: Instalar nginx
+  ansible.builtin.apt:
+    name: [nginx, openssl]
+    state: present
+    lock_timeout: 300
+  tags: [netbird, nginx]
+
+- name: Crear el directorio de TLS
+  ansible.builtin.file:
+    path: "{{ netbird_tls_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  tags: [netbird, certificado]
+
+- name: Generar la clave privada
+  ansible.builtin.command:
+    cmd: "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out {{ netbird_tls_dir }}/vpn.key"
+    creates: "{{ netbird_tls_dir }}/vpn.key"
+  tags: [netbird, certificado]
+
+- name: Ajustar los permisos de la clave
+  ansible.builtin.file:
+    path: "{{ netbird_tls_dir }}/vpn.key"
+    owner: root
+    group: root
+    mode: "0600"
+  tags: [netbird, certificado]
+
+- name: Comprobar si el certificado existe y no vence pronto
+  ansible.builtin.command:
+    cmd: "openssl x509 -in {{ netbird_tls_dir }}/vpn.crt -noout -checkend {{ netbird_cert_dias_renovar * 86400 }}"
+  register: netbird_cert_vigente
+  changed_when: false
+  failed_when: false
+  tags: [netbird, certificado]
+
+- name: Emitir el certificado
+  when: netbird_cert_vigente.rc != 0
+  tags: [netbird, certificado]
+  block:
+    - name: Generar la solicitud de certificado
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -new
+          - -key
+          - "{{ netbird_tls_dir }}/vpn.key"
+          - -out
+          - "{{ netbird_tls_dir }}/vpn.csr"
+          - -subj
+          - "/CN={{ netbird_nombre }}"
+          - -addext
+          - "subjectAltName=DNS:{{ netbird_nombre }}"
+      changed_when: true
+
+    - name: Leer la solicitud
+      ansible.builtin.slurp:
+        src: "{{ netbird_tls_dir }}/vpn.csr"
+      register: netbird_csr
+
+    - name: Firmar la solicitud con la CA de FreeIPA
+      delegate_to: ipa01
+      block:
+        - name: Obtener un ticket de administracion
+          ansible.builtin.command:
+            cmd: kinit admin
+            stdin: "{{ hostvars['ipa01'].ipa_admin_password }}"
+          changed_when: false
+          no_log: true
+
+        - name: Dejar la solicitud en ipa01
+          ansible.builtin.copy:
+            content: "{{ netbird_csr.content | b64decode }}"
+            dest: /root/netbird-vpn.csr
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Pedir el certificado
+          ansible.builtin.command:
+            cmd: "ipa cert-request /root/netbird-vpn.csr --principal=HTTP/{{ netbird_nombre }} --certificate-out=/root/netbird-vpn.crt"
+          changed_when: true
+
+        - name: Leer el certificado
+          ansible.builtin.slurp:
+            src: /root/netbird-vpn.crt
+          register: netbird_crt
+      always:
+        - name: Limpiar los archivos temporales de ipa01
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop: [/root/netbird-vpn.csr, /root/netbird-vpn.crt]
+        - name: Destruir el ticket de administracion
+          ansible.builtin.command:
+            cmd: kdestroy -A
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+    - name: Instalar el certificado
+      ansible.builtin.copy:
+        content: "{{ netbird_crt.content | b64decode }}"
+        dest: "{{ netbird_tls_dir }}/vpn.crt"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: netbird nginx cambiado
+
+#  nginx
+- name: Ocultar la version de nginx
+  ansible.builtin.copy:
+    dest: /etc/nginx/conf.d/seguridad.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: "server_tokens off;\n"
+  notify: netbird nginx cambiado
+  tags: [netbird, nginx]
+
+- name: Quitar el sitio por defecto de nginx
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: netbird nginx cambiado
+  tags: [netbird, nginx]
+
+- name: Desplegar el sitio de NetBird
+  ansible.builtin.template:
+    src: nginx-netbird.conf.j2
+    dest: /etc/nginx/sites-available/netbird
+    owner: root
+    group: root
+    mode: "0644"
+  notify: netbird nginx cambiado
+  tags: [netbird, nginx]
+
+- name: Habilitar el sitio de NetBird
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/netbird
+    dest: /etc/nginx/sites-enabled/netbird
+    state: link
+  notify: netbird nginx cambiado
+  tags: [netbird, nginx]
+
+- name: Comprobar la configuracion de nginx
+  ansible.builtin.command:
+    cmd: nginx -t
+  changed_when: false
+  tags: [netbird, nginx]
+
+- name: Habilitar y arrancar nginx
+  ansible.builtin.systemd:
+    name: nginx
+    enabled: true
+    state: started
+  tags: [netbird, nginx]
+
+#  NetBird
+- name: Crear el directorio de NetBird
+  ansible.builtin.file:
+    path: "{{ netbird_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  tags: [netbird]
+
+- name: Desplegar la configuracion de NetBird
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ netbird_dir }}/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.modo }}"
+  loop:
+    - { src: docker-compose.yml.j2, dest: docker-compose.yml, modo: "0644" }
+    - { src: config.yaml.j2, dest: config.yaml, modo: "0600" }
+    - { src: dashboard.env.j2, dest: dashboard.env, modo: "0644" }
+  loop_control:
+    label: "{{ item.dest }}"
+  notify: netbird configuracion cambiada
+  tags: [netbird]
+
+- name: Aplicar los cambios pendientes
+  ansible.builtin.meta: flush_handlers
+  tags: [netbird]
+
+- name: Levantar NetBird
+  ansible.builtin.command:
+    cmd: docker compose up -d
+    chdir: "{{ netbird_dir }}"
+  register: netbird_up
+  changed_when: netbird_up.stderr is search('Started|Created|Recreated') or netbird_up.stdout is search('Started|Created|Recreated')
+  tags: [netbird]
+
+- name: Esperar a que el servidor responda
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8081/oauth2/.well-known/openid-configuration
+    return_content: true
+  register: netbird_salud
+  until: netbird_salud.status == 200
+  retries: 30
+  delay: 5
+  tags: [netbird, verificacion]
+
+#  Verificacion
+- name: Consultar los reinicios de los contenedores
+  ansible.builtin.command:
+    cmd: "docker inspect -f '{% raw %}{{ .Name }} {{ .RestartCount }}{% endraw %}' netbird-server netbird-dashboard"
+  register: netbird_reinicios
+  changed_when: false
+  tags: [netbird, verificacion]
+
+- name: Consultar el servidor por HTTPS, con el nombre y la CA de FreeIPA
+  ansible.builtin.command:
+    argv:
+      - curl
+      - -fsS
+      - --resolve
+      - "{{ netbird_nombre }}:443:127.0.0.1"
+      - --cacert
+      - /usr/local/share/ca-certificates/ipa-ca.crt
+      - "https://{{ netbird_nombre }}/oauth2/.well-known/openid-configuration"
+  register: netbird_https
+  changed_when: false
+  tags: [netbird, verificacion]
+
+- name: Consultar el certificado que presenta nginx
+  ansible.builtin.shell:
+    cmd: >-
+      echo | openssl s_client -connect 127.0.0.1:443 -servername {{ netbird_nombre }} 2>/dev/null
+      | openssl x509 -noout -issuer -enddate -ext subjectAltName
+  register: netbird_cert_nginx
+  changed_when: false
+  tags: [netbird, verificacion]
+
+- name: Comprobar el servicio
+  ansible.builtin.assert:
+    that:
+      - netbird_reinicios.stdout_lines | select('search', ' 0$') | list | length == 2
+      - ('"issuer":"https://' ~ netbird_nombre ~ '/oauth2"') in (netbird_https.stdout | replace(' ', '') | replace('\n', ''))
+      - "'DNS:' ~ netbird_nombre in netbird_cert_nginx.stdout"
+    fail_msg: |
+      Reinicios: {{ netbird_reinicios.stdout_lines }}
+      HTTPS: {{ netbird_https.stdout[:300] }}
+      Certificado: {{ netbird_cert_nginx.stdout_lines }}
+    success_msg: "NetBird responde por HTTPS en {{ netbird_nombre }}, sin reinicios y con certificado de la CA de FreeIPA"
+  tags: [netbird, verificacion]
+
+- name: Mostrar el certificado
+  ansible.builtin.debug:
+    msg: "{{ netbird_cert_nginx.stdout_lines }}"
+  tags: [netbird, verificacion]

@@ -2,19 +2,20 @@
 # Control plane de la VPN. Unico punto de entrada a la maqueta.
 # Pendiente ajustar puertos
 firewall_reglas_extra:
-  - descripcion: "NetBird, senalizacion y gestion"
+  - descripcion: "NetBird (ngnix), dashboard, api, oauth2, grpc y relay"
     protocolo: tcp
-    puertos: [80, 443, 33073]
+    puertos: [443]
     origen:
       - "10.10.10.0/24"
       - "10.10.40.0/24"
 
-  - descripcion: "NetBird, tunel WireGuard y STUN"
-    protocolo: udp
-    puertos: [3478, 51820]
-
 # Docker
 firewall_docker: true
-firewall_docker_subredes: ["172.17.0.0/16", "192.168.250.0/24"]
-firewall_docker_publicados: []
-
+firewall_docker_subredes: ["172.17.0.0/16", "172.31.250.0/24"]
+firewall_docker_publicados:
+  - descripcion: "STUN de NetBird"
+    protocolo: udp
+    puertos: [3478]
+    origen:
+      - "10.10.10.0/24"
+      - "10.10.40.0/24"

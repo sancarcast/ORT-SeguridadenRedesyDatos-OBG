@@ -1,0 +1,12 @@
+---
+- name: recargar nginx
+  ansible.builtin.systemd:
+    name: nginx
+    state: reloaded
+  listen: netbird nginx cambiado
+
+- name: reiniciar netbird
+  ansible.builtin.command:
+    cmd: docker compose up -d --force-recreate
+    chdir: "{{ netbird_dir }}"
+  listen: netbird configuracion cambiada

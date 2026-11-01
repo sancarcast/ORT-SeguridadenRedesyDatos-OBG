@@ -100,7 +100,7 @@ vms:
   # ---------- Zona DMZ ----------
   - name: nb01
     box: "debian/bookworm64"
-    ram: 1024
+    ram: 2048
     cpus: 1
     zona: dmz
     ip_mgmt: "10.10.10.41"

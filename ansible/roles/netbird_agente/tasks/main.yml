@@ -1,0 +1,139 @@
+---
+# =====================
+#  Rol netbird_agente
+# ====================
+
+- name: Comprobar que esta la clave de configuracion
+  ansible.builtin.assert:
+    that:
+      - netbird_setup_key | length > 0
+    fail_msg: >-
+      Falta netbird_setup_key en inventory/host_vars/{{ inventory_hostname }}.
+      Se crea en el dashboard de NetBird (Setup Keys) y se guarda en Vault.
+  tags: [netbird-agente]
+
+- name: Instalar los requisitos
+  ansible.builtin.apt:
+    name: [gnupg, ca-certificates, curl]
+    state: present
+    lock_timeout: 300
+  tags: [netbird-agente, paquetes]
+
+# Confiar en la CA de FreeIPA
+- name: Confiar en la CA de FreeIPA
+  ansible.builtin.copy:
+    src: /etc/ipa/ca.crt
+    dest: /usr/local/share/ca-certificates/ipa-ca.crt
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  register: netbird_agente_ca
+  tags: [netbird-agente, paquetes]
+
+- name: Actualizar el almacen de certificados
+  ansible.builtin.command:
+    cmd: update-ca-certificates
+  when: netbird_agente_ca.changed
+  tags: [netbird-agente, paquetes]
+
+- name: Descargar la clave del repositorio
+  ansible.builtin.get_url:
+    url: "{{ netbird_agente_clave_url }}"
+    dest: /etc/apt/keyrings/netbird.asc
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [netbird-agente, paquetes]
+
+- name: Leer la huella de la clave
+  ansible.builtin.shell:
+    cmd: "gpg --show-keys --with-colons /etc/apt/keyrings/netbird.asc | awk -F: '/^fpr:/ {print $10}'"
+  register: netbird_agente_huellas
+  changed_when: false
+  tags: [netbird-agente, paquetes]
+
+- name: Comprobar la huella de la clave
+  ansible.builtin.assert:
+    that:
+      - netbird_agente_clave_huellas | difference(netbird_agente_huellas.stdout_lines) | length == 0
+    fail_msg: >-
+      La clave descargada tiene las huellas {{ netbird_agente_huellas.stdout_lines }} y se
+      esperaban {{ netbird_agente_clave_huellas }}. No se agrega el repositorio.
+  tags: [netbird-agente, paquetes]
+
+- name: Agregar el repositorio de NetBird
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/etc/apt/keyrings/netbird.asc] {{ netbird_agente_repo }} stable main"
+    filename: netbird
+    state: present
+    update_cache: true
+  tags: [netbird-agente, paquetes]
+
+- name: Instalar el cliente de NetBird
+  ansible.builtin.apt:
+    name: netbird
+    state: present
+    lock_timeout: 300
+  tags: [netbird-agente, paquetes]
+
+- name: Retener el paquete
+  ansible.builtin.dpkg_selections:
+    name: netbird
+    selection: hold
+  tags: [netbird-agente, paquetes]
+
+- name: Habilitar y arrancar el servicio
+  ansible.builtin.systemd:
+    name: netbird
+    enabled: true
+    state: started
+  tags: [netbird-agente]
+
+- name: Consultar si el agente ya esta conectado
+  ansible.builtin.shell:
+    cmd: "netbird status 2>&1 | grep -q 'Management: Connected'"
+  register: netbird_agente_estado
+  changed_when: false
+  failed_when: false
+  tags: [netbird-agente]
+
+- name: Unir el servidor a la VPN
+  ansible.builtin.command:
+    argv:
+      - netbird
+      - up
+      - --management-url
+      - "{{ netbird_url }}"
+      - --admin-url
+      - "{{ netbird_url }}"
+      - --setup-key
+      - "{{ netbird_setup_key }}"
+  when: netbird_agente_estado.rc != 0
+  no_log: true
+  tags: [netbird-agente]
+
+- name: Esperar a que el agente este conectado
+  ansible.builtin.shell:
+    cmd: "netbird status 2>&1"
+  register: netbird_agente_conexion
+  changed_when: false
+  until: "'Management: Connected' in netbird_agente_conexion.stdout and 'Signal: Connected' in netbird_agente_conexion.stdout"
+  retries: 12
+  delay: 5
+  tags: [netbird-agente, verificacion]
+
+- name: Consultar la direccion en la red superpuesta
+  ansible.builtin.shell:
+    cmd: "ip -4 -o addr show wt0 | awk '{print $4}'"
+  register: netbird_agente_ip
+  changed_when: false
+  tags: [netbird-agente, verificacion]
+
+- name: Comprobar la conexion
+  ansible.builtin.assert:
+    that:
+      - netbird_agente_ip.stdout | length > 0
+    fail_msg: "El agente dice estar conectado pero la interfaz wt0 no tiene direccion."
+    success_msg: "{{ inventory_hostname }} unido a la VPN con la direccion {{ netbird_agente_ip.stdout }}"
+  tags: [netbird-agente, verificacion]

@@ -1,0 +1,21 @@
+---
+# ===================================
+#  VPN: servidor de NetBird en nb01
+# ===================================
+
+- name: Servidor de NetBird
+  hosts: nb01
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: netbird_server
+      tags: [netbird]
+
+- name: Agente de NetBird en el bastion
+  hosts: bastion01
+  become: true
+
+  roles:
+    - role: netbird_agente
+      tags: [netbird-agente]

@@ -1,0 +1,23 @@
+---
+# Rol netbird_server - servidor de NetBird 
+
+# Nombre publico del servidor y de la VPN
+netbird_nombre: "vpn.{{ ipa_dominio }}"
+netbird_dir: /opt/netbird
+
+# Imagenes
+netbird_imagen_servidor: ""
+netbird_imagen_dashboard: ""
+
+# Red propia de Docker
+netbird_subred: 172.31.250.0/24
+netbird_gateway: 172.31.250.1
+
+# Cuenta del dueno inicial
+netbird_owner_email: "admin@{{ ipa_dominio }}"
+
+# Certificado
+netbird_tls_dir: /etc/nginx/tls
+netbird_cert_dias_renovar: 30
+
+# Secretos
