@@ -1,18 +1,19 @@
 ---
-# Rol wazuh_server (manager, indexador y dashboard)
-
-# Serie de Wazuh
+# Rol wazuh_server 
 wazuh_serie: "4.14"
 wazuh_install_url: "https://packages.wazuh.com/{{ wazuh_serie }}/wazuh-install.sh"
 
-# checksum SHA-256
+# checksum
 wazuh_install_sha256: ""
 
-# Dir donde se descarga el script y donde queda wazuh-install-files.tar
+# directorio instalacion
 wazuh_install_dir: /root
 
-# Aborto si host no cumple el minimo de hardware
+# aborto por no cumplir requisitos
 wazuh_ignorar_requisitos: false
 
 # Grupos de agentes
 wazuh_grupos: "{{ ['linux-comun'] + (wazuh_grupos_extra.values() | flatten | unique | list) }}"
+
+# Respuestas activas
+wazuh_ra_duracion: 600

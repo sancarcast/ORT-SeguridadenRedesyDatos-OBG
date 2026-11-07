@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+# Respuesta activa de Wazuh bloquear un origen
+
+import datetime
+import ipaddress
+import json
+import os
+import subprocess
+import sys
+
+LOG = "/var/ossec/logs/active-responses.log"
+EXCEPCIONES = "/var/ossec/etc/cdg-ar-excepciones.txt"
+DURACION_POR_DEFECTO = 600
+DURACION_MAXIMA = 86400
+
+PREPARAR = """add table inet cdg_bloqueo
+add set inet cdg_bloqueo bloqueados { type ipv4_addr; flags timeout; }
+add chain inet cdg_bloqueo entrada { type filter hook input priority -10; policy accept; }
+flush chain inet cdg_bloqueo entrada
+add rule inet cdg_bloqueo entrada ip saddr @bloqueados counter drop
+add chain inet cdg_bloqueo reenvio { type filter hook forward priority -10; policy accept; }
+flush chain inet cdg_bloqueo reenvio
+add rule inet cdg_bloqueo reenvio ip saddr @bloqueados counter drop
+"""
+
+
+def registrar(mensaje):
+    ahora = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(f"{ahora} active-response/bin/nft-bloquear: {mensaje}\n")
+    except OSError:
+        pass
+
+
+def leer_excepciones():
+    redes = []
+    try:
+        with open(EXCEPCIONES, encoding="utf-8") as f:
+            for linea in f:
+                linea = linea.split("#")[0].strip()
+                if linea:
+                    redes.append(ipaddress.ip_network(linea, strict=False))
+    except FileNotFoundError:
+        pass
+    return redes
+
+
+def direcciones_locales():
+    locales = set()
+    try:
+        r = subprocess.run(["ip", "-j", "-4", "addr"], capture_output=True, text=True, timeout=10)
+        for interfaz in json.loads(r.stdout or "[]"):
+            for a in interfaz.get("addr_info", []):
+                locales.add(ipaddress.ip_address(a["local"]))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return locales
+
+
+def duracion(extra_args):
+    for valor in extra_args or []:
+        try:
+            n = int(str(valor).strip())
+        except ValueError:
+            continue
+        if 1 <= n <= DURACION_MAXIMA:
+            return n
+    return DURACION_POR_DEFECTO
+
+
+def nft(texto):
+    r = subprocess.run(["nft", "-f", "-"], input=texto, capture_output=True, text=True, timeout=20)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip() or "nft devolvio un error")
+
+
+def main():
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    try:
+        mensaje = json.loads(sys.stdin.readline())
+    except ValueError:
+        registrar("entrada no valida: se esperaba una linea de JSON")
+        return 1
+
+    orden = mensaje.get("command")
+    if orden != "add":
+        registrar(f"orden '{orden}' ignorada: la expiracion la hace nftables")
+        return 0
+
+    parametros = mensaje.get("parameters", {})
+    alerta = parametros.get("alert", {})
+    regla = alerta.get("rule", {}).get("id", "?")
+    origen = alerta.get("data", {}).get("srcip")
+    segundos = duracion(parametros.get("extra_args"))
+
+    try:
+        ip = ipaddress.ip_address(str(origen))
+    except ValueError:
+        registrar(f"regla {regla}: la alerta no trae un origen valido ({origen!r})")
+        return 0
+    if ip.version != 4:
+        registrar(f"regla {regla}: {ip} no es IPv4, no se bloquea")
+        return 0
+
+    if ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip in direcciones_locales():
+        registrar(f"regla {regla}: {ip} omitida (es una direccion de este host)")
+        return 0
+    for red in leer_excepciones():
+        if ip in red:
+            registrar(f"regla {regla}: {ip} omitida (esta en la lista de excepciones, {red})")
+            return 0
+
+    try:
+        nft(PREPARAR)
+        nft(f"add element inet cdg_bloqueo bloqueados {{ {ip} timeout {segundos}s }}")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        if "exist" in str(error).lower():
+            registrar(f"regla {regla}: {ip} ya estaba bloqueada")
+            return 0
+        registrar(f"regla {regla}: no se pudo bloquear {ip}: {error}")
+        return 1
+
+    registrar(f"regla {regla}: {ip} bloqueada por {segundos} segundos")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

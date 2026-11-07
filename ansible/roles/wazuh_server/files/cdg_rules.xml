@@ -1,5 +1,5 @@
 <!--
-  Reglas propias del proyecto
+  Reglas propias de CDG
 -->
 
 <group name="cdg,keycloak,authentication,">
@@ -45,6 +45,7 @@
     <group>authentication_success,</group>
   </rule>
 
+  <!-- Las cuentas de maquina (host/...) renuevan sus tickets con keytab todo el tiempo: ruido -->
   <rule id="100204" level="0">
     <if_sid>100201</if_sid>
     <user>^host/</user>
@@ -74,6 +75,61 @@
     <match>nft-</match>
     <description>nftables: descarte de $(srcip) hacia $(dstip):$(dstport) ($(protocol))</description>
     <group>firewall_drop,</group>
+  </rule>
+
+</group>
+
+<group name="cdg,correlacion,authentication,">
+
+  <!--
+    Caso de uso 1: ataque de credenciales entre servicios
+  -->
+  <rule id="100400" level="10" frequency="5" timeframe="120">
+    <if_matched_group>authentication_failed</if_matched_group>
+    <same_source_ip />
+    <description>Ataque de credenciales: 5 o mas fallos de autenticacion desde $(srcip) en 2 minutos entre sshd, Keycloak y Kerberos</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failures,</group>
+  </rule>
+
+  <!--
+    Caso de uso 2: ingreso de una cuenta administrativa fuera del horario laboral
+  -->
+  <rule id="100410" level="9">
+    <if_sid>100101, 100201, 5715</if_sid>
+    <user>^adm.infra$|^santiago.cardozo$|^claudio.lorenzo$</user>
+    <time>7 pm - 7 am</time>
+    <description>Ingreso de la cuenta administrativa $(dstuser) fuera del horario laboral (de noche)</description>
+    <mitre>
+      <id>T1078</id>
+    </mitre>
+    <group>authentication_success,</group>
+  </rule>
+
+  <rule id="100411" level="9">
+    <if_sid>100101, 100201, 5715</if_sid>
+    <user>^adm.infra$|^santiago.cardozo$|^claudio.lorenzo$</user>
+    <weekday>weekends</weekday>
+    <description>Ingreso de la cuenta administrativa $(dstuser) fuera del horario laboral (fin de semana)</description>
+    <mitre>
+      <id>T1078</id>
+    </mitre>
+    <group>authentication_success,</group>
+  </rule>
+
+  <!--
+    Disparador de la respuesta activa nft-bloquear
+  -->
+  <rule id="100420" level="10" frequency="5" timeframe="120">
+    <if_matched_sid>100102</if_matched_sid>
+    <same_source_ip />
+    <description>Fuerza bruta contra el inicio de sesion de Keycloak: 5 fallos desde $(srcip) en 2 minutos</description>
+    <mitre>
+      <id>T1110</id>
+    </mitre>
+    <group>authentication_failures,</group>
   </rule>
 
 </group>

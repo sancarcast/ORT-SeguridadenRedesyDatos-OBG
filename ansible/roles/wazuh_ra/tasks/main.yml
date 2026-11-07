@@ -1,0 +1,95 @@
+---
+# ================
+#  Rol wazuh_ar 
+# ================
+
+- name: Comprobar que nftables esta instalado
+  ansible.builtin.command:
+    cmd: nft --version
+  changed_when: false
+  tags: [wazuh-ar]
+
+- name: Comprobar que python3 esta instalado
+  ansible.builtin.command:
+    cmd: python3 --version
+  changed_when: false
+  tags: [wazuh-ar]
+
+- name: Desplegar el script de respuesta activa
+  ansible.builtin.copy:
+    src: nft-bloquear
+    dest: /var/ossec/active-response/bin/nft-bloquear
+    owner: root
+    group: wazuh
+    mode: "0750"
+  tags: [wazuh-ar]
+
+- name: Desplegar la lista de excepciones
+  ansible.builtin.copy:
+    content: |
+      # Gestionado por Ansible (rol wazuh_ar). Nunca se bloquean estos origenes.
+      {% for e in wazuh_ar_excepciones %}
+      {{ e }}
+      {% endfor %}
+    dest: /var/ossec/etc/cdg-ar-excepciones.txt
+    owner: root
+    group: wazuh
+    mode: "0640"
+  tags: [wazuh-ar]
+
+#  Verificacion
+- name: Probar el bloqueo con un origen de documentacion
+  ansible.builtin.command:
+    cmd: /var/ossec/active-response/bin/nft-bloquear
+    stdin: >-
+      {"version":1,"origin":{"name":"verificacion","module":"ansible"},"command":"add",
+      "parameters":{"extra_args":["30"],"alert":{"rule":{"id":"0"},"data":{"srcip":"192.0.2.77"}}}}
+  changed_when: false
+  tags: [wazuh-ar, verificacion]
+
+- name: Consultar el conjunto de bloqueados
+  ansible.builtin.command:
+    cmd: nft list set inet cdg_bloqueo bloqueados
+  register: wazuh_ar_conjunto
+  changed_when: false
+  tags: [wazuh-ar, verificacion]
+
+- name: Comprobar que la direccion de prueba quedo bloqueada
+  ansible.builtin.assert:
+    that:
+      - "'192.0.2.77' in wazuh_ar_conjunto.stdout"
+    fail_msg: "El script no bloqueo 192.0.2.77. Conjunto: {{ wazuh_ar_conjunto.stdout_lines }}"
+  tags: [wazuh-ar, verificacion]
+
+- name: Quitar la direccion de prueba
+  ansible.builtin.command:
+    cmd: nft delete element inet cdg_bloqueo bloqueados { 192.0.2.77 }
+  changed_when: false
+  failed_when: false
+  tags: [wazuh-ar, verificacion]
+
+- name: Probar que una direccion de la lista de excepciones no se bloquea
+  ansible.builtin.command:
+    cmd: /var/ossec/active-response/bin/nft-bloquear
+    stdin: >-
+      {"version":1,"origin":{"name":"verificacion","module":"ansible"},"command":"add",
+      "parameters":{"extra_args":["30"],"alert":{"rule":{"id":"0"},"data":{"srcip":"{{ wazuh_ar_excepciones | first | string | split('/') | first }}"}}}}
+  changed_when: false
+  tags: [wazuh-ar, verificacion]
+
+- name: Consultar de nuevo el conjunto de bloqueados
+  ansible.builtin.command:
+    cmd: nft list set inet cdg_bloqueo bloqueados
+  register: wazuh_ar_conjunto_2
+  changed_when: false
+  tags: [wazuh-ar, verificacion]
+
+- name: Comprobar que la excepcion se respeto
+  ansible.builtin.assert:
+    that:
+      - "(wazuh_ar_excepciones | first | string | split('/') | first) not in wazuh_ar_conjunto_2.stdout"
+    fail_msg: >-
+      El script bloqueo una direccion de la lista de excepciones
+      ({{ wazuh_ar_excepciones | first }}). Conjunto: {{ wazuh_ar_conjunto_2.stdout_lines }}
+    success_msg: "{{ inventory_hostname }}: el script bloquea y respeta las excepciones"
+  tags: [wazuh-ar, verificacion]

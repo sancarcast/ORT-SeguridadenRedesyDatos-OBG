@@ -1,9 +1,9 @@
 ---
-# =============================================================
-#  Wazuh (SIEM)
-# =============================================================
+# ==================================
+#  Wazuh (SIEM): servidor y agentes
+# ==================================
 
-- name: Wazuh
+- name: Wazuh, servidor todo en uno
   hosts: wazuh01
   become: true
   force_handlers: true
@@ -11,7 +11,6 @@
   roles:
     - role: wazuh_server
       tags: [wazuh]
-
 
 - name: Wazuh, agentes
   hosts: all:!wazuh01
@@ -21,6 +20,14 @@
   roles:
     - role: wazuh_agent
       tags: [wazuh-agente]
+
+- name: Wazuh, script de respuesta activa en todos los hosts
+  hosts: all
+  become: true
+
+  roles:
+    - role: wazuh_ra
+      tags: [wazuh-ra]
 
 - name: Wazuh, verificar los agentes desde el manager
   hosts: wazuh01

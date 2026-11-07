@@ -1,7 +1,7 @@
 ---
-# ===================
-#  Rol wazuh_server
-# ===================
+# ===========================
+#  Rol wazuh_server - tareas
+# ===========================
 
 - name: Comprobar que esta definido el checksum del asistente
   ansible.builtin.assert:
@@ -24,7 +24,6 @@
   tags: [wazuh]
 
 #  Instalacion
-
 - name: Instalar las dependencias del asistente
   ansible.builtin.apt:
     name:
@@ -62,7 +61,6 @@
         mode: "0700"
         timeout: 120
 
-    # umask 0022
     - name: Ejecutar el asistente (todo en uno)
       ansible.builtin.shell:
         cmd: >-
@@ -91,7 +89,7 @@
           - "{{ wazuh_error.stdout_lines | default(['Sin detalle en /var/log/wazuh-install.log']) }}"
           - "Si quedo instalado a medias, desinstalar con: bash {{ wazuh_install_dir }}/wazuh-install.sh -u"
 
-#  Secretos generados por el asistente
+#  Secretos
 
 - name: Restringir el archivo de certificados y contrasenas
   ansible.builtin.file:
@@ -110,8 +108,7 @@
   failed_when: false
   tags: [wazuh]
 
-#  Enrolamiento de agentes con contrasena
-
+#  Enrolamiento de agentes
 - name: Definir la contrasena de registro de agentes
   ansible.builtin.copy:
     content: "{{ wazuh_registro_password }}\n"
@@ -143,8 +140,7 @@
   failed_when: wazuh_use_password.stdout | trim != '1'
   tags: [wazuh, verificacion]
 
-# Grupos de agentes
-
+#  Grupos de agentes
 - name: Comprobar que existen los grupos de agentes
   ansible.builtin.stat:
     path: "/var/ossec/etc/shared/{{ item }}"
@@ -161,8 +157,7 @@
   when: not item.stat.exists
   tags: [wazuh, grupos]
 
-# Reglas propias
-
+#  Decodificadores y reglas propias
 - name: Desplegar los decodificadores propios
   ansible.builtin.copy:
     src: cdg_decoders.xml
@@ -183,6 +178,53 @@
   register: wazuh_reglas
   tags: [wazuh, reglas]
 
+#  Respuestas activas 
+- name: Respuestas activas propias
+  tags: [wazuh, reglas, respuesta-activa]
+  block:
+    - name: Declarar el comando y la respuesta activa
+      ansible.builtin.blockinfile:
+        path: /var/ossec/etc/ossec.conf
+        marker: "<!-- {mark} ANSIBLE: respuestas activas propias -->"
+        insertbefore: '</ossec_config>'
+        backup: true
+        block: |
+          <command>
+            <name>nft-bloquear</name>
+            <executable>nft-bloquear</executable>
+            <timeout_allowed>no</timeout_allowed>
+            <extra_args>{{ wazuh_ra_duracion }}</extra_args>
+          </command>
+
+          <active-response>
+            <command>nft-bloquear</command>
+            <location>local</location>
+            <rules_id>100420</rules_id>
+          </active-response>
+      register: wazuh_ra_config
+
+    - name: Validar la configuracion del manager
+      ansible.builtin.command:
+        cmd: /var/ossec/bin/wazuh-analysisd -t
+      changed_when: false
+
+  rescue:
+    - name: Restaurar ossec.conf
+      ansible.builtin.copy:
+        src: "{{ wazuh_ra_config.backup_file }}"
+        dest: /var/ossec/etc/ossec.conf
+        remote_src: true
+        owner: root
+        group: wazuh
+        mode: "0660"
+      when: wazuh_ra_config.backup_file is defined
+
+    - name: Detener el despliegue
+      ansible.builtin.fail:
+        msg: >-
+          La configuracion de la respuesta activa no paso la validacion de Wazuh. Se restauro
+          ossec.conf y el manager no se reinicio.
+
 - name: Validar decodificadores y reglas
   ansible.builtin.command:
     cmd: /var/ossec/bin/wazuh-analysisd -t
@@ -193,10 +235,10 @@
   ansible.builtin.systemd:
     name: wazuh-manager
     state: restarted
-  when: wazuh_decodificadores.changed or wazuh_reglas.changed
+  when: wazuh_decodificadores.changed or wazuh_reglas.changed or wazuh_ra_config.changed
   tags: [wazuh, reglas]
 
-# Fuentes de log por grupo
+#  Fuentes de log por grupo
 
 - name: Desplegar la configuracion del grupo freeipa
   ansible.builtin.copy:
@@ -213,8 +255,8 @@
   changed_when: false
   tags: [wazuh, reglas]
 
-#  Verificacion
 
+#  Verificacion
 - name: Leer la contrasena de admin del indexador
   ansible.builtin.shell:
     cmd: |
