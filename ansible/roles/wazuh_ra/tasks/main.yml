@@ -1,19 +1,19 @@
 ---
-# ================
-#  Rol wazuh_ar 
-# ================
+# ===============
+#  Rol wazuh_ra
+# ===============
 
 - name: Comprobar que nftables esta instalado
   ansible.builtin.command:
     cmd: nft --version
   changed_when: false
-  tags: [wazuh-ar]
+  tags: [wazuh-ra]
 
 - name: Comprobar que python3 esta instalado
   ansible.builtin.command:
     cmd: python3 --version
   changed_when: false
-  tags: [wazuh-ar]
+  tags: [wazuh-ra]
 
 - name: Desplegar el script de respuesta activa
   ansible.builtin.copy:
@@ -22,20 +22,20 @@
     owner: root
     group: wazuh
     mode: "0750"
-  tags: [wazuh-ar]
+  tags: [wazuh-ra]
 
 - name: Desplegar la lista de excepciones
   ansible.builtin.copy:
     content: |
-      # Gestionado por Ansible (rol wazuh_ar). Nunca se bloquean estos origenes.
-      {% for e in wazuh_ar_excepciones %}
+      # Gestionado por Ansible (rol wazuh_ra). Nunca se bloquean estos origenes.
+      {% for e in wazuh_ra_excepciones %}
       {{ e }}
       {% endfor %}
-    dest: /var/ossec/etc/cdg-ar-excepciones.txt
+    dest: /var/ossec/etc/cdg-ra-excepciones.txt
     owner: root
     group: wazuh
     mode: "0640"
-  tags: [wazuh-ar]
+  tags: [wazuh-ra]
 
 #  Verificacion
 - name: Probar el bloqueo con un origen de documentacion
@@ -45,51 +45,98 @@
       {"version":1,"origin":{"name":"verificacion","module":"ansible"},"command":"add",
       "parameters":{"extra_args":["30"],"alert":{"rule":{"id":"0"},"data":{"srcip":"192.0.2.77"}}}}
   changed_when: false
-  tags: [wazuh-ar, verificacion]
+  tags: [wazuh-ra, verificacion]
 
 - name: Consultar el conjunto de bloqueados
   ansible.builtin.command:
     cmd: nft list set inet cdg_bloqueo bloqueados
-  register: wazuh_ar_conjunto
+  register: wazuh_ra_conjunto
   changed_when: false
-  tags: [wazuh-ar, verificacion]
+  tags: [wazuh-ra, verificacion]
 
 - name: Comprobar que la direccion de prueba quedo bloqueada
   ansible.builtin.assert:
     that:
-      - "'192.0.2.77' in wazuh_ar_conjunto.stdout"
-    fail_msg: "El script no bloqueo 192.0.2.77. Conjunto: {{ wazuh_ar_conjunto.stdout_lines }}"
-  tags: [wazuh-ar, verificacion]
+      - "'192.0.2.77' in wazuh_ra_conjunto.stdout"
+    fail_msg: "El script no bloqueo 192.0.2.77. Conjunto: {{ wazuh_ra_conjunto.stdout_lines }}"
+  tags: [wazuh-ra, verificacion]
 
 - name: Quitar la direccion de prueba
   ansible.builtin.command:
     cmd: nft delete element inet cdg_bloqueo bloqueados { 192.0.2.77 }
   changed_when: false
   failed_when: false
-  tags: [wazuh-ar, verificacion]
+  tags: [wazuh-ra, verificacion]
 
 - name: Probar que una direccion de la lista de excepciones no se bloquea
   ansible.builtin.command:
     cmd: /var/ossec/active-response/bin/nft-bloquear
     stdin: >-
       {"version":1,"origin":{"name":"verificacion","module":"ansible"},"command":"add",
-      "parameters":{"extra_args":["30"],"alert":{"rule":{"id":"0"},"data":{"srcip":"{{ wazuh_ar_excepciones | first | string | split('/') | first }}"}}}}
+      "parameters":{"extra_args":["30"],"alert":{"rule":{"id":"0"},"data":{"srcip":"{{ wazuh_ra_excepciones | first | string | split('/') | first }}"}}}}
   changed_when: false
-  tags: [wazuh-ar, verificacion]
+  tags: [wazuh-ra, verificacion]
 
 - name: Consultar de nuevo el conjunto de bloqueados
   ansible.builtin.command:
     cmd: nft list set inet cdg_bloqueo bloqueados
-  register: wazuh_ar_conjunto_2
+  register: wazuh_ra_conjunto_2
   changed_when: false
-  tags: [wazuh-ar, verificacion]
+  tags: [wazuh-ra, verificacion]
 
 - name: Comprobar que la excepcion se respeto
   ansible.builtin.assert:
     that:
-      - "(wazuh_ar_excepciones | first | string | split('/') | first) not in wazuh_ar_conjunto_2.stdout"
+      - "(wazuh_ra_excepciones | first | string | split('/') | first) not in wazuh_ra_conjunto_2.stdout"
     fail_msg: >-
       El script bloqueo una direccion de la lista de excepciones
-      ({{ wazuh_ar_excepciones | first }}). Conjunto: {{ wazuh_ar_conjunto_2.stdout_lines }}
+      ({{ wazuh_ra_excepciones | first }}). Conjunto: {{ wazuh_ra_conjunto_2.stdout_lines }}
     success_msg: "{{ inventory_hostname }}: el script bloquea y respeta las excepciones"
-  tags: [wazuh-ar, verificacion]
+  tags: [wazuh-ra, verificacion]
+
+#  Respuesta activa 2: cerrar sesiones de Keycloak
+- name: Respuesta activa de Keycloak (solo en el manager)
+  when: inventory_hostname == 'wazuh01'
+  tags: [wazuh-ra]
+  block:
+
+    - name: Desplegar el script que cierra sesiones
+      ansible.builtin.copy:
+        src: keycloak-cerrar-sesiones
+        dest: /var/ossec/active-response/bin/keycloak-cerrar-sesiones
+        owner: root
+        group: wazuh
+        mode: "0750"
+
+    - name: Desplegar las credenciales de la cuenta de servicio
+      ansible.builtin.template:
+        src: cdg-keycloak-ra.json.j2
+        dest: /var/ossec/etc/cdg-keycloak-ra.json
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Probar el script con un usuario que no existe
+      ansible.builtin.command:
+        cmd: /var/ossec/active-response/bin/keycloak-cerrar-sesiones
+        stdin: >-
+          {"version":1,"origin":{"name":"verificacion","module":"ansible"},"command":"add",
+          "parameters":{"alert":{"rule":{"id":"0"},"data":{"dstuser":"usuario.inexistente.verificacion"}}}}
+      changed_when: false
+      tags: [verificacion]
+
+    - name: Leer el resultado en el registro de respuestas activas
+      ansible.builtin.command:
+        cmd: tail -n 1 /var/ossec/logs/active-responses.log
+      register: wazuh_ra_kc_registro
+      changed_when: false
+      tags: [verificacion]
+
+    - name: Comprobar que el script llego a Keycloak
+      ansible.builtin.assert:
+        that:
+          - "'no existe en el realm' in wazuh_ra_kc_registro.stdout"
+        fail_msg: "El script no completo la consulta a Keycloak. Registro: {{ wazuh_ra_kc_registro.stdout }}"
+        success_msg: "El manager llega a Keycloak y la cuenta de servicio puede consultar usuarios"
+      tags: [verificacion]

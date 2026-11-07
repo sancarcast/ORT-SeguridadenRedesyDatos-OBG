@@ -1,0 +1,75 @@
+---
+# =====================================================
+#  Cliente de la respuesta activa de Wazuh en el realm
+# =====================================================
+
+- name: Cliente de la respuesta activa de Wazuh
+  tags: [keycloak-realm, keycloak-wazuh]
+  module_defaults:
+    group/community.general.keycloak:
+      auth_keycloak_url: "{{ kcr_url }}"
+      auth_realm: master
+      auth_client_id: admin-cli
+      auth_username: "{{ kcr_admin_usuario }}"
+      auth_password: "{{ keycloak_ansible_password }}"
+      validate_certs: true
+  block:
+
+    - name: Crear el cliente de la respuesta activa
+      community.general.keycloak_client:
+        realm: "{{ kcr_realm }}"
+        client_id: "{{ kcr_wazuh_client_id }}"
+        name: "Wazuh (respuesta activa)"
+        description: "Cuenta de servicio de las respuestas activas del SIEM. Sin acceso interactivo."
+        enabled: true
+        protocol: openid-connect
+        public_client: false
+        secret: "{{ keycloak_ra_client_secret }}"
+        standard_flow_enabled: false
+        implicit_flow_enabled: false
+        direct_access_grants_enabled: false
+        service_accounts_enabled: true
+        full_scope_allowed: true
+        state: present
+      no_log: true
+
+    - name: Dar a la cuenta de servicio solo lo necesario
+      community.general.keycloak_user_rolemapping:
+        realm: "{{ kcr_realm }}"
+        service_account_user_client_id: "{{ kcr_wazuh_client_id }}"
+        client_id: realm-management
+        roles:
+          - name: view-users
+          - name: manage-users
+        state: present
+
+    - name: Pedir un token con las credenciales de la cuenta de servicio
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/realms/{{ kcr_realm }}/protocol/openid-connect/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          grant_type: client_credentials
+          client_id: "{{ kcr_wazuh_client_id }}"
+          client_secret: "{{ keycloak_ra_client_secret }}"
+        return_content: true
+      register: kcr_token_wazuh
+      no_log: true
+      tags: [verificacion]
+
+    - name: Consultar un usuario con ese token
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/admin/realms/{{ kcr_realm }}/users?username=adm.infra&exact=true"
+        headers:
+          Authorization: "Bearer {{ kcr_token_wazuh.json.access_token }}"
+        return_content: true
+      register: kcr_usuario_wazuh
+      tags: [verificacion]
+
+    - name: Comprobar que la cuenta de servicio ve a los usuarios
+      ansible.builtin.assert:
+        that:
+          - kcr_usuario_wazuh.json | length == 1
+        fail_msg: "La cuenta de servicio no encontro a adm.infra: revisar sus roles de realm-management"
+        success_msg: "La cuenta de servicio {{ kcr_wazuh_client_id }} puede consultar usuarios del realm {{ kcr_realm }}"
+      tags: [verificacion]

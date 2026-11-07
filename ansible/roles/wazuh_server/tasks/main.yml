@@ -1,7 +1,7 @@
 ---
-# ===========================
-#  Rol wazuh_server - tareas
-# ===========================
+# ====================
+#  Rol wazuh_server 
+# ====================
 
 - name: Comprobar que esta definido el checksum del asistente
   ansible.builtin.assert:
@@ -89,8 +89,7 @@
           - "{{ wazuh_error.stdout_lines | default(['Sin detalle en /var/log/wazuh-install.log']) }}"
           - "Si quedo instalado a medias, desinstalar con: bash {{ wazuh_install_dir }}/wazuh-install.sh -u"
 
-#  Secretos
-
+#  Secretos generados por el asistente
 - name: Restringir el archivo de certificados y contrasenas
   ansible.builtin.file:
     path: "{{ wazuh_install_dir }}/wazuh-install-files.tar"
@@ -178,7 +177,7 @@
   register: wazuh_reglas
   tags: [wazuh, reglas]
 
-#  Respuestas activas 
+#  Respuestas activas
 - name: Respuestas activas propias
   tags: [wazuh, reglas, respuesta-activa]
   block:
@@ -200,6 +199,18 @@
             <command>nft-bloquear</command>
             <location>local</location>
             <rules_id>100420</rules_id>
+          </active-response>
+
+          <command>
+            <name>keycloak-cerrar-sesiones</name>
+            <executable>keycloak-cerrar-sesiones</executable>
+            <timeout_allowed>no</timeout_allowed>
+          </command>
+
+          <active-response>
+            <command>keycloak-cerrar-sesiones</command>
+            <location>server</location>
+            <rules_id>100410,100411</rules_id>
           </active-response>
       register: wazuh_ra_config
 
@@ -239,7 +250,6 @@
   tags: [wazuh, reglas]
 
 #  Fuentes de log por grupo
-
 - name: Desplegar la configuracion del grupo freeipa
   ansible.builtin.copy:
     src: agent-freeipa.conf
@@ -254,7 +264,6 @@
     cmd: /var/ossec/bin/verify-agent-conf
   changed_when: false
   tags: [wazuh, reglas]
-
 
 #  Verificacion
 - name: Leer la contrasena de admin del indexador

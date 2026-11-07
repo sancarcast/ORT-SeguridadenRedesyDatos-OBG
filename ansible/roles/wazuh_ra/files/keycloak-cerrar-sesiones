@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+# Gestionado por Ansible (rol wazuh_ra). Respuesta activa de Wazuh: cerrar todas las sesiones de Keycloak de un usuario
+
+import datetime
+import json
+import re
+import ssl
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+CONFIG = "/var/ossec/etc/cdg-keycloak-ra.json"
+LOG = "/var/ossec/logs/active-responses.log"
+USUARIO_VALIDO = re.compile(r"^[A-Za-z0-9._@-]{1,64}$")
+TIEMPO = 15
+
+
+def registrar(mensaje):
+    ahora = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(f"{ahora} active-response/bin/keycloak-cerrar-sesiones: {mensaje}\n")
+    except OSError:
+        pass
+
+
+def pedir(cfg, contexto, metodo, ruta, token=None, datos=None):
+    cabeceras = {}
+    cuerpo = None
+    if datos is not None:
+        cuerpo = urllib.parse.urlencode(datos).encode()
+        cabeceras["Content-Type"] = "application/x-www-form-urlencoded"
+    elif metodo == "POST":
+        cuerpo = b""
+    if token:
+        cabeceras["Authorization"] = "Bearer " + token
+    peticion = urllib.request.Request(cfg["url"].rstrip("/") + ruta, data=cuerpo, method=metodo, headers=cabeceras)
+    with urllib.request.urlopen(peticion, timeout=TIEMPO, context=contexto) as respuesta:
+        texto = respuesta.read().decode()
+        return json.loads(texto) if texto else None
+
+
+def main():
+    try:
+        mensaje = json.loads(sys.stdin.readline())
+    except ValueError:
+        registrar("entrada no valida: se esperaba una linea de JSON")
+        return 1
+    if mensaje.get("command") != "add":
+        return 0
+
+    alerta = mensaje.get("parameters", {}).get("alert", {})
+    regla = alerta.get("rule", {}).get("id", "?")
+    datos = alerta.get("data", {})
+    usuario = str(datos.get("dstuser", ""))
+    reino_evento = datos.get("keycloak", {}).get("realm")
+
+    if not USUARIO_VALIDO.match(usuario):
+        registrar(f"regla {regla}: la alerta no trae un usuario valido ({usuario!r})")
+        return 0
+
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError) as error:
+        registrar(f"regla {regla}: no se pudo leer {CONFIG}: {error}")
+        return 1
+
+    if reino_evento and reino_evento != cfg["realm"]:
+        registrar(f"regla {regla}: {usuario} es del realm '{reino_evento}', fuera del alcance de esta cuenta de servicio")
+        return 0
+
+    contexto = ssl.create_default_context(cafile=cfg.get("ca")) if cfg["url"].startswith("https") else None
+    reino = urllib.parse.quote(cfg["realm"])
+    try:
+        respuesta = pedir(cfg, contexto, "POST", f"/realms/{reino}/protocol/openid-connect/token", datos={
+            "grant_type": "client_credentials",
+            "client_id": cfg["client_id"],
+            "client_secret": cfg["client_secret"],
+        })
+        token = respuesta["access_token"]
+        usuarios = pedir(cfg, contexto, "GET",
+                         f"/admin/realms/{reino}/users?username={urllib.parse.quote(usuario)}&exact=true", token)
+        if not usuarios:
+            registrar(f"regla {regla}: {usuario} no existe en el realm {cfg['realm']}, no hay sesiones que cerrar")
+            return 0
+        pedir(cfg, contexto, "POST", f"/admin/realms/{reino}/users/{urllib.parse.quote(usuarios[0]['id'])}/logout", token)
+    except urllib.error.HTTPError as error:
+        registrar(f"regla {regla}: Keycloak respondio {error.code} al procesar a {usuario}")
+        return 1
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
+        registrar(f"regla {regla}: no se pudo cerrar las sesiones de {usuario}: {error}")
+        return 1
+
+    registrar(f"regla {regla}: sesiones de Keycloak cerradas para {usuario}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

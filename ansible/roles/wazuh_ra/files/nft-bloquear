@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Respuesta activa de Wazuh bloquear un origen
+# Respuesta activa de Wazuh: bloquear un origen con nftables durante un tiempo
 
 import datetime
 import ipaddress
@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 LOG = "/var/ossec/logs/active-responses.log"
-EXCEPCIONES = "/var/ossec/etc/cdg-ar-excepciones.txt"
+EXCEPCIONES = "/var/ossec/etc/cdg-ra-excepciones.txt"
 DURACION_POR_DEFECTO = 600
 DURACION_MAXIMA = 86400
 

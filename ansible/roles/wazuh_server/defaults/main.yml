@@ -6,11 +6,12 @@ wazuh_install_url: "https://packages.wazuh.com/{{ wazuh_serie }}/wazuh-install.s
 # checksum
 wazuh_install_sha256: ""
 
-# directorio instalacion
+# dir de instalacion
 wazuh_install_dir: /root
 
-# aborto por no cumplir requisitos
+# aborto por hardware no compatible
 wazuh_ignorar_requisitos: false
+
 
 # Grupos de agentes
 wazuh_grupos: "{{ ['linux-comun'] + (wazuh_grupos_extra.values() | flatten | unique | list) }}"

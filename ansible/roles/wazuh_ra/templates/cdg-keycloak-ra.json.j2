@@ -1,0 +1,7 @@
+{{ {
+  'url': wazuh_ra_keycloak_url,
+  'realm': wazuh_ra_keycloak_realm,
+  'client_id': wazuh_ra_keycloak_client_id,
+  'client_secret': hostvars['kc01'].keycloak_ra_client_secret,
+  'ca': wazuh_ra_keycloak_ca
+} | to_nice_json }}
