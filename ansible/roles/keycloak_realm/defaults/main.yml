@@ -36,3 +36,6 @@ kcr_pruebas:
 # Cliente de Netbird
 kcr_netbird_client_id: netbird
 kcr_netbird_nombre: "vpn.{{ ipa_dominio }}"
+
+# Cuenta de servicio de la respuesta activa de Wazuh (ADR-024)
+kcr_wazuh_client_id: wazuh-respuesta

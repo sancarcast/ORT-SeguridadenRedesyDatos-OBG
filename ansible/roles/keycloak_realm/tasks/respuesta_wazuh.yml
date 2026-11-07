@@ -1,7 +1,7 @@
 ---
-# =====================================================
+# =============================================================
 #  Cliente de la respuesta activa de Wazuh en el realm
-# =====================================================
+# =============================================================
 
 - name: Cliente de la respuesta activa de Wazuh
   tags: [keycloak-realm, keycloak-wazuh]
@@ -14,8 +14,30 @@
       auth_password: "{{ keycloak_ansible_password }}"
       validate_certs: true
   block:
+    - name: Obtener un token de administracion para consultar el cliente
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/realms/master/protocol/openid-connect/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          client_id: admin-cli
+          grant_type: password
+          username: "{{ kcr_admin_usuario }}"
+          password: "{{ keycloak_ansible_password }}"
+        return_content: true
+      register: kcr_token_wazuh_previo
+      no_log: true
+
+    - name: Consultar si el cliente ya existe
+      ansible.builtin.uri:
+        url: "{{ kcr_url }}/admin/realms/{{ kcr_realm }}/clients?clientId={{ kcr_wazuh_client_id }}"
+        headers:
+          Authorization: "Bearer {{ kcr_token_wazuh_previo.json.access_token }}"
+        return_content: true
+      register: kcr_cliente_wazuh_previo
 
     - name: Crear el cliente de la respuesta activa
+      when: (kcr_cliente_wazuh_previo.json | length == 0) or (kcr_wazuh_forzar | default(false) | bool)
       community.general.keycloak_client:
         realm: "{{ kcr_realm }}"
         client_id: "{{ kcr_wazuh_client_id }}"
@@ -52,9 +74,20 @@
           grant_type: client_credentials
           client_id: "{{ kcr_wazuh_client_id }}"
           client_secret: "{{ keycloak_ra_client_secret }}"
+        status_code: [200, 400, 401]
         return_content: true
       register: kcr_token_wazuh
       no_log: true
+      tags: [verificacion]
+
+    - name: Comprobar que Keycloak acepto las credenciales
+      ansible.builtin.assert:
+        that:
+          - kcr_token_wazuh.status == 200
+        fail_msg: >-
+          Keycloak rechazo las credenciales de {{ kcr_wazuh_client_id }} (respuesta {{ kcr_token_wazuh.status }}).
+          Si el cliente ya existia con otro secreto, volver a correr con -e kcr_wazuh_forzar=true
+          para que se actualice con keycloak_ra_client_secret.
       tags: [verificacion]
 
     - name: Consultar un usuario con ese token

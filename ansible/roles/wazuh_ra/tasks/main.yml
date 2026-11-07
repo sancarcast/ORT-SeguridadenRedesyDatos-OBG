@@ -1,6 +1,6 @@
 ---
 # ===============
-#  Rol wazuh_ra
+#  Rol wazuh_ra 
 # ===============
 
 - name: Comprobar que nftables esta instalado
@@ -36,6 +36,7 @@
     group: wazuh
     mode: "0640"
   tags: [wazuh-ra]
+
 
 #  Verificacion
 - name: Probar el bloqueo con un origen de documentacion
@@ -124,6 +125,7 @@
           {"version":1,"origin":{"name":"verificacion","module":"ansible"},"command":"add",
           "parameters":{"alert":{"rule":{"id":"0"},"data":{"dstuser":"usuario.inexistente.verificacion"}}}}
       changed_when: false
+      failed_when: false
       tags: [verificacion]
 
     - name: Leer el resultado en el registro de respuestas activas
@@ -137,6 +139,8 @@
       ansible.builtin.assert:
         that:
           - "'no existe en el realm' in wazuh_ra_kc_registro.stdout"
-        fail_msg: "El script no completo la consulta a Keycloak. Registro: {{ wazuh_ra_kc_registro.stdout }}"
+        fail_msg: >-
+          El script no completo la consulta a Keycloak. Ultimo renglon del registro de respuestas
+          activas: {{ wazuh_ra_kc_registro.stdout }}
         success_msg: "El manager llega a Keycloak y la cuenta de servicio puede consultar usuarios"
       tags: [verificacion]

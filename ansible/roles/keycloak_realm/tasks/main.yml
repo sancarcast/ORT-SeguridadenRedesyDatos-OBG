@@ -6,9 +6,6 @@
 - name: Administradores permanentes
   ansible.builtin.import_tasks: administradores.yml
 
-- name: Cliente de NetBird
-  ansible.builtin.import_tasks: netbird.yml
-
 - name: Configurar el realm
   tags: [keycloak-realm]
   module_defaults:
@@ -105,6 +102,12 @@
             enabled: true
             defaultAction: true
             priority: 10
+
+- name: Cliente de NetBird
+  ansible.builtin.import_tasks: netbird.yml
+
+- name: Cliente de la respuesta activa de Wazuh
+  ansible.builtin.import_tasks: respuesta_wazuh.yml
 
 #  Verificacion
 

@@ -1,7 +1,7 @@
 ---
 # Rol wazuh_ra - script de respuesta activa nft-bloquear en todos los hosts
 wazuh_ra_excepciones:
-  - 10.10.10.1       # wsl
+#  - 10.10.10.1       # wsl
   - 10.10.10.42      # bastion01
   - 10.10.10.254     # rtr01
   - 100.64.0.0/10    # red de la VPN
