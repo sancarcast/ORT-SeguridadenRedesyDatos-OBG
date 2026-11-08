@@ -1,0 +1,216 @@
+---
+# =============================================================
+#  Rol netbird_config - NetBird configurado por su API
+# =============================================================
+
+- name: Comprobar los datos que el rol necesita
+  ansible.builtin.assert:
+    that:
+      - netbird_owner_password | length >= 16
+      - hostvars['kc01'].netbird_keycloak_client_secret | length > 0
+    fail_msg: >-
+      Faltan secretos en Vault: netbird_owner_password (host_vars/nb01) y
+      netbird_keycloak_client_secret (host_vars/kc01). Ver ADR-008.
+  tags: [netbird-config]
+
+# script y su estado deseado
+- name: Instalar sqlite3
+  ansible.builtin.apt:
+    name: sqlite3
+    state: present
+    lock_timeout: 300
+  tags: [netbird-config, paquetes]
+
+- name: Crear las carpetas de la automatizacion (solo root)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ netbird_config_dir }}"
+    - "{{ netbird_config_dir }}/claves"
+  tags: [netbird-config]
+
+- name: Desplegar el reconciliador
+  ansible.builtin.copy:
+    src: netbird-reconciliar
+    dest: /usr/local/sbin/netbird-reconciliar
+    owner: root
+    group: root
+    mode: "0750"
+  tags: [netbird-config]
+
+- name: Desplegar el estado deseado
+  ansible.builtin.template:
+    src: deseado.json.j2
+    dest: "{{ netbird_config_dir }}/deseado.json"
+    owner: root
+    group: root
+    mode: "0600"
+  tags: [netbird-config]
+
+#  Aplicar config
+- name: Aplicar la configuracion de NetBird
+  ansible.builtin.command:
+    cmd: "/usr/local/sbin/netbird-reconciliar aplicar --deseado {{ netbird_config_dir }}/deseado.json --secretos-stdin"
+    stdin: "{{ {'dueno_password': netbird_owner_password, 'idp_secret': hostvars['kc01'].netbird_keycloak_client_secret} | to_json }}"
+  register: netbird_aplicar
+  changed_when: "'\"cambios\": [\"' in (netbird_aplicar.stdout | default(''))"
+  failed_when: false
+  no_log: true
+  tags: [netbird-config]
+
+- name: Comprobar que la configuracion se aplico
+  ansible.builtin.assert:
+    that:
+      - netbird_aplicar.rc == 0
+    fail_msg: >-
+      El reconciliador de NetBird fallo: {{ (netbird_aplicar.stdout | default('') | trim | regex_replace('\n', ' ')) }}
+      {{ netbird_aplicar.stderr | default('') }}
+    success_msg: >-
+      NetBird configurado. Cambios: {{ netbird_res.cambios | default([]) | length }}
+      {{ netbird_res.cambios | default([]) }}.
+      Pendientes: {{ netbird_res.pendientes | default([]) | length }}
+      (las politicas por rol se crean solas cuando entra la primera persona con cada rol).
+  vars:
+    netbird_res: "{{ netbird_aplicar.stdout | default('{}', true) | from_json }}"
+  tags: [netbird-config]
+
+#  Cuenta unica
+- name: Ubicar la base de datos de NetBird
+  ansible.builtin.command:
+    cmd: "docker volume inspect {{ netbird_config_volumen }} --format '{% raw %}{{ .Mountpoint }}{% endraw %}'"
+  register: netbird_volumen
+  changed_when: false
+  tags: [netbird-config]
+
+- name: Comprobar que existe la base de datos
+  ansible.builtin.stat:
+    path: "{{ netbird_volumen.stdout | trim }}/store.db"
+  register: netbird_bd
+  tags: [netbird-config]
+
+- name: Detener si la base de datos no esta donde se espera
+  ansible.builtin.assert:
+    that:
+      - netbird_bd.stat.exists
+    fail_msg: >-
+      No existe {{ netbird_volumen.stdout | trim }}/store.db. Sin ella no se puede comprobar que NetBird
+      tenga una cuenta unica. Ver el volumen {{ netbird_config_volumen }} (docker volume ls).
+  tags: [netbird-config]
+
+- name: Consultar las cuentas sin dominio
+  ansible.builtin.command:
+    argv:
+      - sqlite3
+      - -readonly
+      - "{{ netbird_volumen.stdout | trim }}/store.db"
+      - "select count(*) from accounts where domain is null or domain = '';"
+  register: netbird_sin_dominio
+  changed_when: false
+  tags: [netbird-config]
+
+- name: Corregir el dominio de la cuenta
+  when: netbird_sin_dominio.stdout | trim | int > 0
+  tags: [netbird-config]
+  block:
+    - name: Detener el servidor de NetBird
+      ansible.builtin.command:
+        cmd: docker compose stop netbird-server
+        chdir: "{{ netbird_config_compose_dir }}"
+
+    - name: Asignar el dominio a la cuenta
+      ansible.builtin.command:
+        argv:
+          - sqlite3
+          - "{{ netbird_volumen.stdout | trim }}/store.db"
+          - "update accounts set domain = '{{ netbird_dominio_cuenta }}', domain_category = 'private', is_domain_primary_account = 1 where domain is null or domain = '';"
+
+    - name: Levantar el servidor de NetBird
+      ansible.builtin.command:
+        cmd: docker compose start netbird-server
+        chdir: "{{ netbird_config_compose_dir }}"
+
+    - name: Esperar a que el servidor responda
+      ansible.builtin.uri:
+        url: "{{ netbird_config_url }}/api/instance"
+      register: netbird_vuelve
+      until: netbird_vuelve.status == 200
+      retries: 30
+      delay: 5
+
+- name: Contar las cuentas de NetBird
+  ansible.builtin.command:
+    argv:
+      - sqlite3
+      - -readonly
+      - "{{ netbird_volumen.stdout | trim }}/store.db"
+      - "select count(*) from accounts;"
+  register: netbird_cuentas
+  changed_when: false
+  tags: [netbird-config, verificacion]
+
+- name: Comprobar que hay una sola cuenta
+  ansible.builtin.assert:
+    that:
+      - netbird_cuentas.stdout | trim | int == 1
+    fail_msg: >-
+      NetBird tiene {{ netbird_cuentas.stdout | trim }} cuentas: las personas que entran por Keycloak estan
+      quedando en cuentas separadas y las politicas no les aplican. Reiniciar la base de NetBird
+      (docker compose down -v en {{ netbird_config_compose_dir }}) y volver a desplegar.
+    success_msg: "NetBird tiene una sola cuenta: todas las personas comparten la misma red"
+  tags: [netbird-config, verificacion]
+
+#  Temporizador
+- name: Desplegar el servicio y el temporizador de reconciliacion
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - netbird-reconciliar.service
+    - netbird-reconciliar.timer
+  register: netbird_unidades
+  tags: [netbird-config]
+
+- name: Recargar systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: netbird_unidades.changed
+  tags: [netbird-config]
+
+- name: Habilitar y arrancar el temporizador
+  ansible.builtin.systemd:
+    name: netbird-reconciliar.timer
+    enabled: true
+    state: started
+  tags: [netbird-config]
+
+#  Verificacion
+- name: Verificar la configuracion de NetBird
+  ansible.builtin.command:
+    cmd: "/usr/local/sbin/netbird-reconciliar verificar --deseado {{ netbird_config_dir }}/deseado.json"
+  register: netbird_verificacion
+  changed_when: false
+  failed_when: false
+  tags: [netbird-config, verificacion]
+
+- name: Comprobar el resultado de la verificacion
+  ansible.builtin.assert:
+    that:
+      - netbird_verificacion.rc == 0
+    fail_msg: >-
+      La verificacion de NetBird encontro diferencias. Lo que esta mal:
+      {{ netbird_ver.comprobaciones | default({}) | dict2items | rejectattr('value') | map(attribute='key') | list }}
+      Detalles: {{ netbird_ver.detalles | default({}) }} {{ netbird_ver.error | default('') }}
+    success_msg: >-
+      NetBird verificado: {{ netbird_ver.comprobaciones | default({}) | length }} comprobaciones correctas.
+      Politicas por rol pendientes de que entre la primera persona:
+      {{ netbird_ver.pendientes | default([]) | length }}
+  vars:
+    netbird_ver: "{{ netbird_verificacion.stdout | default('{}', true) | from_json }}"
+  tags: [netbird-config, verificacion]

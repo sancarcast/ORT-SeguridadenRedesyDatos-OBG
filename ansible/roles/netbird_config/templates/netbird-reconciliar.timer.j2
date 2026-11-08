@@ -1,0 +1,12 @@
+# NetBird crea los grupos de Keycloak cuando entra por primera vez alguien con ese rol,
+# este temporizador crea las politicas que dependen de ellos apenas existen.
+[Unit]
+Description=Reconciliacion periodica de NetBird
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

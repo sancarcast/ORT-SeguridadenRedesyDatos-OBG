@@ -1,0 +1,49 @@
+---
+# Rol netbird_config - configuracion de NetBird por su API
+
+netbird_config_url: "http://127.0.0.1:8081"
+netbird_config_dir: /etc/netbird/automatizacion
+netbird_config_compose_dir: /opt/netbird
+netbird_config_volumen: netbird_netbird_data
+netbird_dominio_cuenta: netbird.selfhosted
+
+# owner
+netbird_owner_email: "admin@{{ ipa_dominio }}"
+netbird_owner_nombre: Administrador
+
+# Usuarios de servicio
+netbird_servicios:
+  - { nombre: automatizacion, archivo: token, vigencia_dias: 365 }
+  - { nombre: wazuh-ra, archivo: token-wazuh-ra, vigencia_dias: 365 }
+netbird_renovar_antes_dias: 30
+
+# Keycloak como proveedor de identidades
+netbird_idp_nombre: Keycloak
+netbird_idp_emisor: "https://sso.{{ ipa_dominio }}/realms/cdg"
+netbird_idp_client_id: netbird
+
+# Ajustes de la cuenta
+netbird_claim_grupos: groups
+netbird_grupos_permitidos: [grp-adm-infra, grp-op-soc]
+netbird_aprobacion_usuarios: false
+netbird_caducidad_dispositivos_horas: 8
+
+# Grupos propios
+netbird_grupos: [bastion]
+
+# Clave de confi del bastio
+netbird_claves:
+  - { nombre: bastion01, archivo: bastion01, grupos: [bastion], tipo: reusable, usos: 5, vigencia_dias: 30 }
+
+# Politicas por rol
+netbird_politicas:
+  - nombre: admins-al-bastion
+    descripcion: "Infraestructura: consola web y SSH del bastion"
+    reglas:
+      - { nombre: web-y-ssh, accion: accept, protocolo: tcp, puertos: ["443", "2222"], bidireccional: false, origen: [grp-adm-infra], destino: [bastion] }
+  - nombre: soc-al-bastion-web
+    descripcion: "SOC: solo la consola web del bastion"
+    reglas:
+      - { nombre: web, accion: accept, protocolo: tcp, puertos: ["443"], bidireccional: false, origen: [grp-op-soc], destino: [bastion] }
+# La cuenta nueva trae una politica que permite todo con todo
+netbird_politicas_eliminar: [Default]

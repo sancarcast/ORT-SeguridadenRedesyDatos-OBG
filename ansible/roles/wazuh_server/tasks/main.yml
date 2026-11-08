@@ -1,7 +1,7 @@
 ---
-# ====================
+# ===================
 #  Rol wazuh_server 
-# ====================
+# ===================
 
 - name: Comprobar que esta definido el checksum del asistente
   ansible.builtin.assert:
@@ -107,7 +107,7 @@
   failed_when: false
   tags: [wazuh]
 
-#  Enrolamiento de agentes
+#  Enrolamiento de agentes con contrasena
 - name: Definir la contrasena de registro de agentes
   ansible.builtin.copy:
     content: "{{ wazuh_registro_password }}\n"
@@ -206,12 +206,30 @@
             <executable>keycloak-cerrar-sesiones</executable>
             <timeout_allowed>no</timeout_allowed>
           </command>
+          {% if wazuh_ra_sesiones_netbird | bool %}
+
+          <command>
+            <name>netbird-cerrar-sesiones</name>
+            <executable>netbird-cerrar-sesiones</executable>
+            <timeout_allowed>no</timeout_allowed>
+          </command>
+          {% endif %}
+          {% if wazuh_ra_reglas_sesiones | length > 0 %}
 
           <active-response>
             <command>keycloak-cerrar-sesiones</command>
             <location>server</location>
-            <rules_id>100410,100411</rules_id>
+            <rules_id>{{ wazuh_ra_reglas_sesiones | join(',') }}</rules_id>
           </active-response>
+          {% if wazuh_ra_sesiones_netbird | bool %}
+
+          <active-response>
+            <command>netbird-cerrar-sesiones</command>
+            <location>server</location>
+            <rules_id>{{ wazuh_ra_reglas_sesiones | join(',') }}</rules_id>
+          </active-response>
+          {% endif %}
+          {% endif %}
       register: wazuh_ra_config
 
     - name: Validar la configuracion del manager
@@ -249,7 +267,7 @@
   when: wazuh_decodificadores.changed or wazuh_reglas.changed or wazuh_ra_config.changed
   tags: [wazuh, reglas]
 
-#  Fuentes de log por grupo
+#  Fuentes de log por grupo (configuracion centralizada)
 - name: Desplegar la configuracion del grupo freeipa
   ansible.builtin.copy:
     src: agent-freeipa.conf

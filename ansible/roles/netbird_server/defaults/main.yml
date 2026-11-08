@@ -16,9 +16,6 @@ netbird_imagen_caddy: "caddy@sha256:36c24ad91a7ff7bc4c87fe22bfa8df3c4b18da0773d7
 netbird_subred: 172.31.250.0/24
 netbird_gateway: 172.31.250.1
 
-# Cuenta del dueno inicial
-netbird_owner_email: "admin@{{ ipa_dominio }}"
-
 # Certificado
 netbird_tls_dir: /etc/netbird/tls
 netbird_cert_dias_renovar: 30

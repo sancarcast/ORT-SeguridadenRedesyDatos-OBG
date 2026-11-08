@@ -1,13 +1,20 @@
 ---
-# Rol wazuh_ra - script de respuesta activa nft-bloquear en todos los hosts
+# Rol wazuh_ra - script de respuesta activa nft-bloquear en todos los hosts 
 wazuh_ra_excepciones:
-#  - 10.10.10.1       # wsl
+  - 10.10.10.1       # wsl
   - 10.10.10.42      # bastion01
-  - 10.10.10.254     # rtr01
-  - 100.64.0.0/10    # red de la VPN
+  - 10.10.10.254     # rtr01, puerta de enlace de la red de gestion
+  - 100.64.0.0/10    # red de la VPN: ahi estan las personas autenticadas con TOTP
 
-# Respuesta activa 2: cerrar las sesiones de Keycloak de un usuario
+# Respuesta activa 2
 wazuh_ra_keycloak_url: "https://sso.{{ ipa_dominio }}"
 wazuh_ra_keycloak_realm: cdg
 wazuh_ra_keycloak_client_id: wazuh-respuesta
 wazuh_ra_keycloak_ca: /etc/ipa/ca.crt
+
+# Respuesta activa 3
+wazuh_ra_sesiones_netbird: true
+wazuh_ra_netbird_url: "https://vpn.{{ ipa_dominio }}"
+wazuh_ra_netbird_ca: /etc/ipa/ca.crt
+wazuh_ra_netbird_servidor: nb01
+wazuh_ra_netbird_token_archivo: /etc/netbird/automatizacion/token-wazuh-ra

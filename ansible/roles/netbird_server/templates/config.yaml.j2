@@ -21,12 +21,7 @@ server:
       - "https://{{ netbird_nombre }}/nb-silent-auth"
     cliRedirectURIs:
       - "http://localhost:53000/"
-    owner:
-      email: "{{ netbird_owner_email }}"
-      # hash bcrypt
-      password: "{{ netbird_owner_password_hash }}"
 
-  # nginx corre en el host y llega al contenedor por el puerto publicado
   reverseProxy:
     trustedHTTPProxies:
       - "{{ netbird_gateway }}/32"

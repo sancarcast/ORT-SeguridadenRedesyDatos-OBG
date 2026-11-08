@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+# (rol netbird_config). Lleva NetBird al estado deseado por su API
+
+import argparse
+import copy
+import datetime
+import json
+import os
+import pathlib
+import re
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+class Falla(Exception):
+    pass
+
+
+def aviso(texto):
+    print(texto, file=sys.stderr)
+
+
+# acceso a la API
+class Api:
+    def __init__(self, url, token=None, tiempo=20):
+        self.url = url.rstrip("/")
+        self.token = token
+        self.tiempo = tiempo
+        self.contexto = ssl.create_default_context() if self.url.startswith("https") else None
+
+    def pedir(self, metodo, ruta, cuerpo=None, autenticado=True):
+        cabeceras = {"Accept": "application/json"}
+        datos = None
+        if cuerpo is not None:
+            datos = json.dumps(cuerpo).encode()
+            cabeceras["Content-Type"] = "application/json"
+        if autenticado and self.token:
+            cabeceras["Authorization"] = "Token " + self.token
+        peticion = urllib.request.Request(self.url + ruta, data=datos, method=metodo, headers=cabeceras)
+        try:
+            with urllib.request.urlopen(peticion, timeout=self.tiempo, context=self.contexto) as respuesta:
+                texto = respuesta.read().decode()
+                return json.loads(texto) if texto else None
+        except urllib.error.HTTPError as error:
+            detalle = error.read().decode(errors="replace")[:300]
+            raise Falla(f"{metodo} {ruta} respondio {error.code}: {detalle}") from None
+        except (urllib.error.URLError, OSError) as error:
+            raise Falla(f"{metodo} {ruta}: no se pudo conectar ({error})") from None
+
+    def con_token(self, token):
+        return Api(self.url, token, self.tiempo)
+
+
+def esperar_servidor(api, segundos):
+    limite = time.time() + segundos
+    while True:
+        try:
+            return api.pedir("GET", "/api/instance", autenticado=False)
+        except Falla as error:
+            if time.time() > limite:
+                raise Falla(f"el servidor de NetBird no responde: {error}") from None
+            time.sleep(3)
+
+
+# archivos privados
+def escribir_privado(ruta, texto):
+    ruta = pathlib.Path(ruta)
+    temporal = ruta.with_name(ruta.name + ".tmp")
+    descriptor = os.open(temporal, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as f:
+        f.write(texto)
+    os.replace(temporal, ruta)
+
+
+def leer_texto(ruta):
+    try:
+        return pathlib.Path(ruta).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+
+
+def fecha(texto):
+    texto = texto.replace("Z", "+00:00")
+    texto = re.sub(r"(\.\d{6})\d+", r"\1", texto)
+    return datetime.datetime.fromisoformat(texto)
+
+
+# usuarios de servicio y tokens
+class Servicios:
+   
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.dir = pathlib.Path(cfg["directorio"])
+        self.estado_ruta = self.dir / "estado.json"
+        self.arranque = self.dir / "token-arranque"
+        self.estado = {}
+        if self.estado_ruta.exists():
+            self.estado = json.loads(self.estado_ruta.read_text(encoding="utf-8"))
+
+    def principal(self):
+        return self.cfg["servicios"][0]
+
+    def token_de(self, servicio):
+        return leer_texto(self.dir / servicio["archivo"])
+
+    def guardar_estado(self):
+        escribir_privado(self.estado_ruta, json.dumps(self.estado, indent=2))
+
+    def usuario(self, api, servicio):
+        usuarios = api.pedir("GET", "/api/users") or []
+        for u in usuarios:
+            if u.get("is_service_user") and u.get("name") == servicio["nombre"]:
+                return u["id"], False
+        creado = api.pedir("POST", "/api/users", {"name": servicio["nombre"], "role": "admin",
+                                                   "auto_groups": [], "is_service_user": True})
+        return creado["id"], True
+
+    def crear_token(self, api, servicio, usuario_id):
+        ahora = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+        r = api.pedir("POST", f"/api/users/{urllib.parse.quote(str(usuario_id))}/tokens",
+                      {"name": f"{servicio['nombre']}-{ahora}", "expires_in": servicio["vigencia_dias"]})
+        plano = r.get("plain_token")
+        pat = r.get("personal_access_token") or {}
+        if not isinstance(plano, str) or not plano:
+            raise Falla("NetBird no devolvio el token de {}".format(servicio["nombre"]))
+        return plano, pat.get("id"), pat.get("expiration_date")
+
+    def asegurar(self, api, cambios):
+        for servicio in self.cfg["servicios"]:
+            nombre = servicio["nombre"]
+            registro = self.estado.get(nombre, {})
+            token = self.token_de(servicio)
+            renovar = False
+            if token and registro.get("vence"):
+                restante = fecha(registro["vence"]) - datetime.datetime.now(datetime.timezone.utc)
+                renovar = restante < datetime.timedelta(days=self.cfg["renovar_antes_dias"])
+            if token and not renovar:
+                continue
+            usuario_id, _nuevo = self.usuario(api, servicio)
+            plano, token_id, vence = self.crear_token(api, servicio, usuario_id)
+            escribir_privado(self.dir / servicio["archivo"], plano + "\n")
+            anterior = registro.get("token_id")
+            self.estado[nombre] = {"usuario_id": usuario_id, "token_id": token_id, "vence": vence}
+            self.guardar_estado()
+            if renovar and anterior:
+                try:
+                    api.pedir("DELETE", f"/api/users/{urllib.parse.quote(str(usuario_id))}/tokens/{urllib.parse.quote(str(anterior))}")
+                except Falla as error:
+                    aviso(f"[aviso] no se pudo borrar el token anterior de {nombre}: {error}")
+            cambios.append(("token renovado" if renovar else "token creado") + f" para el usuario de servicio {nombre}")
+
+
+def preparar_acceso(cfg, api, secretos, cambios, permitir_arranque):
+    servicios = Servicios(cfg)
+    dir_ = servicios.dir
+    dir_.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(dir_, 0o700)
+    (dir_ / "claves").mkdir(mode=0o700, exist_ok=True)
+
+    if esperar_servidor(api, cfg["espera_segundos"]).get("setup_required"):
+        if not permitir_arranque:
+            raise Falla("la instancia de NetBird todavia no esta inicializada: correr 10-vpn.yml --tags netbird-config")
+        clave = secretos.get("dueno_password", "")
+        if len(clave) < 8:
+            raise Falla("falta la contrasena del dueño (netbird_owner_password, minimo 8 caracteres)")
+        respuesta = api.pedir("POST", "/api/setup", {"email": cfg["dueno"]["email"], "password": clave,
+                                                      "name": cfg["dueno"]["nombre"], "create_pat": True,
+                                                      "pat_expire_in": 1}, autenticado=False)
+        pat = (respuesta or {}).get("personal_access_token")
+        if not pat:
+            raise Falla("NetBird inicializo la instancia pero no devolvio un token: el servidor tiene que "
+                        "arrancar con NB_SETUP_PAT_ENABLED=true. Si la instancia quedo a medias, reiniciar la base "
+                        "(docker compose down -v en /opt/netbird)")
+        for resto in list(dir_.glob("token*")) + [servicios.estado_ruta] + list((dir_ / "claves").glob("*")):
+            resto.unlink(missing_ok=True)
+        servicios.estado = {}
+        escribir_privado(servicios.arranque, pat + "\n")
+        cambios.append(f"instancia inicializada con el dueño {cfg['dueno']['email']}")
+
+    principal = servicios.principal()
+    token = servicios.token_de(principal)
+    if not token:
+        token = leer_texto(servicios.arranque)
+        if not token:
+            raise Falla("la instancia ya esta inicializada y no hay token de automatizacion en "
+                        f"{dir_}: hay que reiniciar la base (docker compose down -v en /opt/netbird) y volver a desplegar")
+    acceso = api.con_token(token)
+    servicios.asegurar(acceso, cambios)
+    token_final = servicios.token_de(principal)
+    if token_final:
+        acceso = api.con_token(token_final)
+        if servicios.arranque.exists():
+            servicios.arranque.unlink()
+    return acceso
+
+
+# proveedor de identidades
+def proveedor(api, cfg, secretos, cambios, avisos):
+    deseado = cfg["idp"]
+    existentes = api.pedir("GET", "/api/identity-providers") or []
+    ya = [i for i in existentes if i.get("name") == deseado["nombre"]]
+    cuerpo = {"type": "oidc", "name": deseado["nombre"], "issuer": deseado["emisor"],
+              "client_id": deseado["client_id"], "client_secret": secretos.get("idp_secret", "")}
+    if not ya:
+        if not cuerpo["client_secret"]:
+            raise Falla("falta el secreto del cliente de Keycloak (netbird_keycloak_client_secret)")
+        api.pedir("POST", "/api/identity-providers", cuerpo)
+        cambios.append(f"proveedor de identidades {deseado['nombre']} agregado ({deseado['emisor']})")
+        return
+    actual = ya[0]
+    if actual.get("issuer") != deseado["emisor"] or actual.get("client_id") != deseado["client_id"]:
+        if not cuerpo["client_secret"]:
+            avisos.append("el proveedor de identidades difiere de lo deseado y no hay secreto para actualizarlo")
+            return
+        api.pedir("PUT", f"/api/identity-providers/{urllib.parse.quote(str(actual['id']))}", cuerpo)
+        cambios.append(f"proveedor de identidades {deseado['nombre']} actualizado")
+
+
+# ajustes de la cuenta
+def ajustes_deseados(cfg, con_grupos_permitidos):
+    c = cfg["cuenta"]
+    deseado = {
+        "jwt_groups_enabled": True,
+        "jwt_groups_claim_name": c["claim_grupos"],
+        "groups_propagation_enabled": True,
+        "peer_login_expiration_enabled": True,
+        "peer_login_expiration": int(c["caducidad_dispositivos_horas"]) * 3600,
+    }
+    if con_grupos_permitidos:
+        deseado["jwt_allow_groups"] = list(c["grupos_permitidos"])
+    return deseado
+
+
+def cuenta(api, cfg, cambios, con_grupos_permitidos):
+    cuentas = api.pedir("GET", "/api/accounts") or []
+    if not cuentas:
+        raise Falla("NetBird no devolvio ninguna cuenta")
+    actual = cuentas[0]
+    ajustes = copy.deepcopy(actual.get("settings", {}))
+    original = copy.deepcopy(ajustes)
+    ajustes.update(ajustes_deseados(cfg, con_grupos_permitidos))
+    extra = ajustes.setdefault("extra", {})
+    extra["user_approval_required"] = bool(cfg["cuenta"]["aprobacion_usuarios"])
+    if ajustes != original:
+        api.pedir("PUT", f"/api/accounts/{urllib.parse.quote(str(actual['id']))}", {"settings": ajustes})
+        nombres = sorted(k for k in ajustes if ajustes.get(k) != original.get(k))
+        cambios.append("ajustes de la cuenta: " + ", ".join(nombres))
+
+
+# grupos
+def grupos_por_nombre(api):
+    por = {}
+    for g in api.pedir("GET", "/api/groups") or []:
+        nombre = g.get("name")
+        if nombre not in por or (g.get("issued") == "jwt" and por[nombre].get("issued") != "jwt"):
+            por[nombre] = g
+    return por
+
+
+def grupos(api, cfg, cambios):
+    existentes = grupos_por_nombre(api)
+    for nombre in cfg["grupos"]:
+        if nombre not in existentes:
+            api.pedir("POST", "/api/groups", {"name": nombre})
+            cambios.append(f"grupo {nombre} creado")
+    return grupos_por_nombre(api)
+
+
+# claves de configuracion
+def claves(api, cfg, por_grupo, cambios):
+    existentes = api.pedir("GET", "/api/setup-keys") or []
+    for clave in cfg["claves"]:
+        ids = []
+        for nombre in clave["grupos"]:
+            if nombre not in por_grupo:
+                raise Falla(f"la clave {clave['nombre']} usa el grupo {nombre}, que no existe")
+            ids.append(por_grupo[nombre]["id"])
+        archivo = pathlib.Path(cfg["directorio"]) / "claves" / clave["archivo"]
+        propias = [k for k in existentes if k.get("name") == clave["nombre"]]
+        validas = [k for k in propias if k.get("valid", k.get("state") == "valid")]
+        if validas and leer_texto(archivo):
+            continue
+        for k in propias:
+            api.pedir("DELETE", f"/api/setup-keys/{urllib.parse.quote(str(k['id']))}")
+        creada = api.pedir("POST", "/api/setup-keys", {
+            "name": clave["nombre"], "type": clave["tipo"], "expires_in": int(clave["vigencia_dias"]) * 86400,
+            "auto_groups": ids, "usage_limit": int(clave["usos"]), "ephemeral": False,
+            "allow_extra_dns_labels": False})
+        valor = (creada or {}).get("key", "")
+        if not valor:
+            raise Falla(f"NetBird no devolvio la clave {clave['nombre']}")
+        escribir_privado(archivo, valor + "\n")
+        cambios.append(f"clave de configuracion {clave['nombre']} creada (grupos: {', '.join(clave['grupos'])})")
+
+
+# politicas
+def _ids(lista):
+    return sorted(str(x.get("id")) if isinstance(x, dict) else str(x) for x in (lista or []))
+
+
+def regla_normalizada(regla):
+    return {
+        "name": regla.get("name"), "enabled": bool(regla.get("enabled", True)), "action": regla.get("action"),
+        "protocol": regla.get("protocol"), "ports": sorted(str(p) for p in (regla.get("ports") or [])),
+        "bidirectional": bool(regla.get("bidirectional", False)),
+        "sources": _ids(regla.get("sources")), "destinations": _ids(regla.get("destinations")),
+    }
+
+
+def politicas(api, cfg, cambios, pendientes):
+    por_grupo = grupos_por_nombre(api)
+    existentes = api.pedir("GET", "/api/policies") or []
+    for nombre in cfg["politicas_eliminar"]:
+        for p in [p for p in existentes if p.get("name") == nombre]:
+            api.pedir("DELETE", f"/api/policies/{urllib.parse.quote(str(p['id']))}")
+            cambios.append(f"politica {nombre} eliminada")
+        existentes = [p for p in existentes if p.get("name") != nombre]
+
+    for deseada in cfg["politicas"]:
+        faltan = sorted({g for r in deseada["reglas"] for g in r["origen"] + r["destino"] if g not in por_grupo})
+        if faltan:
+            pendientes.append(f"politica {deseada['nombre']}: faltan los grupos {', '.join(faltan)} "
+                              "(los crea NetBird cuando entra por primera vez alguien con ese rol)")
+            continue
+        reglas = []
+        for r in deseada["reglas"]:
+            reglas.append({
+                "name": r["nombre"], "description": r.get("descripcion", ""), "enabled": True, "action": r["accion"],
+                "bidirectional": bool(r.get("bidireccional", False)), "protocol": r["protocolo"],
+                "ports": [str(p) for p in r.get("puertos", [])],
+                "sources": [por_grupo[g]["id"] for g in r["origen"]],
+                "destinations": [por_grupo[g]["id"] for g in r["destino"]],
+            })
+        cuerpo = {"name": deseada["nombre"], "description": deseada.get("descripcion", ""), "enabled": True, "rules": reglas}
+        ya = [p for p in existentes if p.get("name") == deseada["nombre"]]
+        if not ya:
+            api.pedir("POST", "/api/policies", cuerpo)
+            cambios.append(f"politica {deseada['nombre']} creada")
+            continue
+        actual = ya[0]
+        mismas = (bool(actual.get("enabled", True)) and
+                  sorted((regla_normalizada(r) for r in actual.get("rules", [])), key=lambda x: x["name"] or "") ==
+                  sorted((regla_normalizada(r) for r in reglas), key=lambda x: x["name"] or ""))
+        if not mismas:
+            api.pedir("PUT", f"/api/policies/{urllib.parse.quote(str(actual['id']))}", cuerpo)
+            cambios.append(f"politica {deseada['nombre']} actualizada")
+
+
+# verificacion
+def verificar(api_base, cfg):
+    comprobaciones = {}
+    pendientes = []
+    detalles = {}
+    servicios = Servicios(cfg)
+    try:
+        instancia = api_base.pedir("GET", "/api/instance", autenticado=False)
+        comprobaciones["instancia inicializada"] = not instancia.get("setup_required", True)
+    except Falla:
+        comprobaciones["instancia inicializada"] = False
+    token = servicios.token_de(servicios.principal())
+    comprobaciones["token de automatizacion"] = bool(token)
+    if not token or not comprobaciones["instancia inicializada"]:
+        return {"ok": False, "comprobaciones": comprobaciones, "pendientes": pendientes, "detalles": detalles}
+    api = api_base.con_token(token)
+    try:
+        usuarios = api.pedir("GET", "/api/users") or []
+    except Falla as error:
+        comprobaciones["el token funciona"] = False
+        detalles["error_al_listar_usuarios"] = str(error)
+        return {"ok": False, "comprobaciones": comprobaciones, "pendientes": pendientes, "detalles": detalles}
+    comprobaciones["el token funciona"] = True
+    propio = next((u for u in usuarios if u.get("is_service_user") and u.get("name") == servicios.principal()["nombre"]), None)
+    detalles["usuario_de_servicio"] = None if propio is None else {"name": propio.get("name"), "role": propio.get("role")}
+    comprobaciones["el usuario de servicio existe y es de administrador"] = (
+        propio is not None and str(propio.get("role", "")).lower() in ("admin", "owner"))
+    for servicio in cfg["servicios"]:
+        comprobaciones[f"token de {servicio['nombre']}"] = bool(servicios.token_de(servicio))
+    proveedores = api.pedir("GET", "/api/identity-providers") or []
+    comprobaciones["proveedor de identidades " + cfg["idp"]["nombre"]] = any(
+        i.get("name") == cfg["idp"]["nombre"] and i.get("issuer") == cfg["idp"]["emisor"] for i in proveedores)
+    ajustes = ((api.pedir("GET", "/api/accounts") or [{}])[0]).get("settings", {})
+    for clave, valor in ajustes_deseados(cfg, True).items():
+        comprobaciones[f"ajuste {clave}"] = ajustes.get(clave) == valor
+    comprobaciones["ajuste user_approval_required"] = (ajustes.get("extra", {}).get("user_approval_required")
+                                                        == bool(cfg["cuenta"]["aprobacion_usuarios"]))
+    por_grupo = grupos_por_nombre(api)
+    for nombre in cfg["grupos"]:
+        comprobaciones[f"grupo {nombre}"] = nombre in por_grupo
+    existentes_claves = api.pedir("GET", "/api/setup-keys") or []
+    for clave in cfg["claves"]:
+        archivo = pathlib.Path(cfg["directorio"]) / "claves" / clave["archivo"]
+        valida = any(k.get("name") == clave["nombre"] and k.get("valid", k.get("state") == "valid") for k in existentes_claves)
+        comprobaciones[f"clave de configuracion {clave['nombre']}"] = valida and bool(leer_texto(archivo))
+    politicas_actuales = api.pedir("GET", "/api/policies") or []
+    for nombre in cfg["politicas_eliminar"]:
+        comprobaciones[f"politica {nombre} eliminada"] = not any(p.get("name") == nombre for p in politicas_actuales)
+    for deseada in cfg["politicas"]:
+        faltan = [g for r in deseada["reglas"] for g in r["origen"] + r["destino"] if g not in por_grupo]
+        if faltan:
+            pendientes.append(f"politica {deseada['nombre']}: faltan los grupos {', '.join(sorted(set(faltan)))}")
+        else:
+            comprobaciones[f"politica {deseada['nombre']}"] = any(p.get("name") == deseada["nombre"] for p in politicas_actuales)
+    return {"ok": all(comprobaciones.values()), "comprobaciones": comprobaciones, "pendientes": pendientes, "detalles": detalles}
+
+
+# programa principal
+def main():
+    parser = argparse.ArgumentParser(description="Reconcilia NetBird con el estado deseado")
+    parser.add_argument("modo", choices=["aplicar", "converger", "verificar"])
+    parser.add_argument("--deseado", default="/etc/netbird/automatizacion/deseado.json")
+    parser.add_argument("--secretos-stdin", action="store_true",
+                        help="leer los secretos (JSON) de la entrada estandar")
+    parser.add_argument("--silencioso", action="store_true")
+    args = parser.parse_args()
+
+    try:
+        cfg = json.loads(pathlib.Path(args.deseado).read_text(encoding="utf-8"))
+        secretos = json.loads(sys.stdin.read() or "{}") if args.secretos_stdin else {}
+        api = Api(cfg["url"])
+        cambios, pendientes, avisos = [], [], []
+
+        if args.modo == "verificar":
+            resultado = verificar(api, cfg)
+            print(json.dumps(resultado, ensure_ascii=False))
+            return 0 if resultado["ok"] else 1
+
+        acceso = preparar_acceso(cfg, api, secretos, cambios, permitir_arranque=(args.modo == "aplicar"))
+        if args.modo == "aplicar":
+            proveedor(acceso, cfg, secretos, cambios, avisos)
+            cuenta(acceso, cfg, cambios, con_grupos_permitidos=False)
+        por_grupo = grupos(acceso, cfg, cambios)
+        if args.modo == "aplicar":
+            claves(acceso, cfg, por_grupo, cambios)
+        politicas(acceso, cfg, cambios, pendientes)
+        if args.modo == "aplicar":
+            cuenta(acceso, cfg, cambios, con_grupos_permitidos=True)
+            try:
+                acceso.pedir("GET", "/api/accounts")
+            except Falla as error:
+                raise Falla("el token de automatizacion dejo de funcionar al activar los grupos permitidos "
+                            "(jwt_allow_groups). Poner netbird_grupos_permitidos: [] y reiniciar la base: "
+                            f"{error}") from None
+    except Falla as error:
+        print(json.dumps({"error": str(error)}, ensure_ascii=False))
+        aviso(f"[error] {error}")
+        return 1
+    except (OSError, ValueError, KeyError) as error:
+        print(json.dumps({"error": f"{type(error).__name__}: {error}"}, ensure_ascii=False))
+        aviso(f"[error] {type(error).__name__}: {error}")
+        return 1
+
+    if not args.silencioso or cambios:
+        for c in cambios:
+            aviso(f"[cambio] {c}")
+        for p in pendientes:
+            aviso(f"[pendiente] {p}")
+    print(json.dumps({"cambios": cambios, "pendientes": pendientes, "avisos": avisos}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

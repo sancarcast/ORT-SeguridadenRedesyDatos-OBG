@@ -1,4 +1,3 @@
-# Gestionado por Ansible (rol netbird_server)
 services:
   dashboard:
     image: {{ netbird_imagen_dashboard }}
@@ -24,6 +23,9 @@ services:
       - /usr/local/share/ca-certificates/ipa-ca.crt:/etc/ssl/certs/ipa-ca.pem:ro
     environment:
       - NB_DISABLE_GEOLOCATION=true
+      # Permite que POST /api/setup devuelva un token al crear al dueño: es lo que habilita configurar
+      # NetBird por API sin abrir el navegador. Solo funciona mientras no existe ninguna cuenta.
+      - NB_SETUP_PAT_ENABLED=true
     command: ["--config", "/etc/netbird/config.yaml"]
 
   # Proxy inverso

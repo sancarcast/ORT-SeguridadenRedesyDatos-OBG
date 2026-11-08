@@ -1,14 +1,16 @@
 ---
 # Rol netbird_agente - cliente de NetBird en un servidor
+netbird_clave_servidor: nb01
+netbird_clave_archivo: "/etc/netbird/automatizacion/claves/{{ inventory_hostname }}"
 
 netbird_url: "https://vpn.{{ ipa_dominio }}"
 
-# Repositorio oficial
+# Repo oficial
 netbird_agente_clave_url: "https://pkgs.netbird.io/debian/public.key"
 netbird_agente_clave_huellas:
   - EFE37DF047DF7CCDF1FC54FA83F79AD029778355
   - 5FA4DC0963D58E3AF4CC687CD3763BC13139C64F
 netbird_agente_repo: "https://pkgs.netbird.io/debian"
 
-# Rango de la red superpuesta por defecto de netbird
+# Rango de la red superpuesta (el que NetBird asigna por defecto)
 netbird_red_superpuesta: 100.64.0.0/10

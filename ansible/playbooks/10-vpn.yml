@@ -1,9 +1,9 @@
 ---
-# ===================================
-#  VPN: servidor de NetBird en nb01
-# ===================================
+# ==========================================================================
+#  VPN: servidor de NetBird, configuracion por API y el agente del bastion
+# ==========================================================================
 
-- name: Servidor de NetBird
+- name: Servidor de NetBird y su configuracion
   hosts: nb01
   become: true
   force_handlers: true
@@ -11,6 +11,8 @@
   roles:
     - role: netbird_server
       tags: [netbird]
+    - role: netbird_config
+      tags: [netbird-config]
 
 - name: Agente de NetBird en el bastion
   hosts: bastion01
@@ -19,3 +21,14 @@
   roles:
     - role: netbird_agente
       tags: [netbird-agente]
+
+- name: Respuesta activa de Wazuh que cierra la sesion en NetBird
+  hosts: wazuh01
+  become: true
+
+  tasks:
+    - name: Completar la respuesta activa de NetBird
+      ansible.builtin.include_role:
+        name: wazuh_ra
+        tasks_from: netbird.yml
+      tags: [netbird-ra]

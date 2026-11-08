@@ -1,6 +1,6 @@
 ---
 # ===============
-#  Rol wazuh_ra 
+#  Rol wazuh_ra
 # ===============
 
 - name: Comprobar que nftables esta instalado
@@ -36,7 +36,6 @@
     group: wazuh
     mode: "0640"
   tags: [wazuh-ra]
-
 
 #  Verificacion
 - name: Probar el bloqueo con un origen de documentacion
@@ -144,3 +143,7 @@
           activas: {{ wazuh_ra_kc_registro.stdout }}
         success_msg: "El manager llega a Keycloak y la cuenta de servicio puede consultar usuarios"
       tags: [verificacion]
+
+#  Respuesta activa 3: cerrar la sesion en NetBird
+- name: Respuesta activa de NetBird
+  ansible.builtin.import_tasks: netbird.yml

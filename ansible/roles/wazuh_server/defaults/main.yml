@@ -1,20 +1,17 @@
 ---
-# Rol wazuh_server 
+# Rol wazuh_server
 wazuh_serie: "4.14"
 wazuh_install_url: "https://packages.wazuh.com/{{ wazuh_serie }}/wazuh-install.sh"
 
-# checksum
 wazuh_install_sha256: ""
 
-# dir de instalacion
 wazuh_install_dir: /root
 
-# aborto por hardware no compatible
 wazuh_ignorar_requisitos: false
 
-
-# Grupos de agentes
 wazuh_grupos: "{{ ['linux-comun'] + (wazuh_grupos_extra.values() | flatten | unique | list) }}"
 
-# Respuestas activas
 wazuh_ra_duracion: 600
+
+wazuh_ra_reglas_sesiones: [100410, 100411]
+wazuh_ra_sesiones_netbird: true

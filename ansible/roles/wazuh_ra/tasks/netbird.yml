@@ -1,0 +1,80 @@
+---
+# =============================================================
+#  Respuesta activa 3 del rol wazuh_ra: cerrar la sesion en NetBird
+# =============================================================
+
+- name: Respuesta activa de NetBird (solo en el manager)
+  when:
+    - inventory_hostname == 'wazuh01'
+    - wazuh_ra_sesiones_netbird | bool
+  tags: [wazuh-ra, netbird-ra]
+  block:
+
+    - name: Desplegar el script que cierra la sesion en NetBird
+      ansible.builtin.copy:
+        src: netbird-cerrar-sesiones
+        dest: /var/ossec/active-response/bin/netbird-cerrar-sesiones
+        owner: root
+        group: wazuh
+        mode: "0750"
+
+    - name: Consultar si nb01 ya genero el token
+      ansible.builtin.stat:
+        path: "{{ wazuh_ra_netbird_token_archivo }}"
+      delegate_to: "{{ wazuh_ra_netbird_servidor }}"
+      register: wazuh_ra_nb_token_archivo
+
+    - name: Avisar que la VPN todavia no esta lista
+      ansible.builtin.debug:
+        msg: >-
+          Todavia no existe {{ wazuh_ra_netbird_token_archivo }} en {{ wazuh_ra_netbird_servidor }}: la VPN no
+          esta desplegada. La respuesta de NetBird se completa al correr 10-vpn.yml.
+      when: not wazuh_ra_nb_token_archivo.stat.exists
+
+    - name: Configurar la respuesta de NetBird
+      when: wazuh_ra_nb_token_archivo.stat.exists
+      block:
+        - name: Leer el token de nb01
+          ansible.builtin.slurp:
+            src: "{{ wazuh_ra_netbird_token_archivo }}"
+          delegate_to: "{{ wazuh_ra_netbird_servidor }}"
+          register: wazuh_ra_nb_token_leido
+          no_log: true
+
+        - name: Desplegar el token de NetBird
+          ansible.builtin.template:
+            src: cdg-netbird-ra.json.j2
+            dest: /var/ossec/etc/cdg-netbird-ra.json
+            owner: root
+            group: root
+            mode: "0600"
+          vars:
+            wazuh_ra_netbird_token: "{{ wazuh_ra_nb_token_leido.content | b64decode | trim }}"
+          no_log: true
+          
+        - name: Probar el script con un usuario que no existe
+          ansible.builtin.command:
+            cmd: /var/ossec/active-response/bin/netbird-cerrar-sesiones
+            stdin: >-
+              {"version":1,"origin":{"name":"verificacion","module":"ansible"},"command":"add",
+              "parameters":{"alert":{"rule":{"id":"0"},"data":{"dstuser":"usuario.inexistente.verificacion"}}}}
+          changed_when: false
+          failed_when: false
+          tags: [verificacion]
+
+        - name: Leer el resultado en el registro de respuestas activas
+          ansible.builtin.command:
+            cmd: tail -n 1 /var/ossec/logs/active-responses.log
+          register: wazuh_ra_nb_registro
+          changed_when: false
+          tags: [verificacion]
+
+        - name: Comprobar que el script llego a NetBird
+          ansible.builtin.assert:
+            that:
+              - "'no existe en NetBird' in wazuh_ra_nb_registro.stdout"
+            fail_msg: >-
+              El script no completo la consulta a NetBird. Ultimo renglon del registro de respuestas
+              activas: {{ wazuh_ra_nb_registro.stdout }}
+            success_msg: "El manager llega a NetBird y el token puede consultar usuarios"
+          tags: [verificacion]

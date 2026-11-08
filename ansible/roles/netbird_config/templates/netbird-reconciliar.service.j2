@@ -1,0 +1,12 @@
+[Unit]
+Description=Reconciliacion de NetBird: politicas por rol y renovacion de tokens
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/netbird-reconciliar converger --deseado {{ netbird_config_dir }}/deseado.json --silencioso
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths={{ netbird_config_dir }}

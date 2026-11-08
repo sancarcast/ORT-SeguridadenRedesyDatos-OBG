@@ -1,16 +1,7 @@
 ---
-# =====================
+# ====================
 #  Rol netbird_agente
 # ====================
-
-- name: Comprobar que esta la clave de configuracion
-  ansible.builtin.assert:
-    that:
-      - netbird_setup_key | length > 0
-    fail_msg: >-
-      Falta netbird_setup_key en inventory/host_vars/{{ inventory_hostname }}.
-      Se crea en el dashboard de NetBird (Setup Keys) y se guarda en Vault.
-  tags: [netbird-agente]
 
 - name: Instalar los requisitos
   ansible.builtin.apt:
@@ -19,7 +10,6 @@
     lock_timeout: 300
   tags: [netbird-agente, paquetes]
 
-# Confiar en la CA de FreeIPA
 - name: Confiar en la CA de FreeIPA
   ansible.builtin.copy:
     src: /etc/ipa/ca.crt
@@ -77,6 +67,8 @@
     lock_timeout: 300
   tags: [netbird-agente, paquetes]
 
+# actualizacion general no debe cambiar el cliente sin avisar
+
 - name: Retener el paquete
   ansible.builtin.dpkg_selections:
     name: netbird
@@ -92,30 +84,91 @@
 
 - name: Consultar si el agente ya esta conectado
   ansible.builtin.shell:
-    cmd: "netbird status 2>&1 | grep -q 'Management: Connected'"
+    cmd: "timeout 15 netbird status 2>&1 | grep -q 'Management: Connected'"
   register: netbird_agente_estado
   changed_when: false
   failed_when: false
   tags: [netbird-agente]
 
-- name: Unir el servidor a la VPN
-  ansible.builtin.command:
-    argv:
-      - netbird
-      - up
-      - --management-url
-      - "{{ netbird_url }}"
-      - --admin-url
-      - "{{ netbird_url }}"
-      - --setup-key
-      - "{{ netbird_setup_key }}"
-  when: netbird_agente_estado.rc != 0
+# clave de configuracion viaja como argumento de un comando de root
+- name: Leer la clave de configuracion generada en nb01
+  ansible.builtin.slurp:
+    src: "{{ netbird_clave_archivo }}"
+  delegate_to: "{{ netbird_clave_servidor }}"
+  register: netbird_clave_leida
+  failed_when: false
   no_log: true
+  when: netbird_agente_estado.rc != 0
   tags: [netbird-agente]
+
+- name: Comprobar que la clave existe
+  ansible.builtin.assert:
+    that:
+      - netbird_clave_leida.content is defined
+    fail_msg: >-
+      No hay clave de configuracion para {{ inventory_hostname }} en {{ netbird_clave_servidor }}
+      ({{ netbird_clave_archivo }}). La genera el rol netbird_config: correr
+      10-vpn.yml --tags netbird-config antes que el agente.
+  when: netbird_agente_estado.rc != 0
+  tags: [netbird-agente]
+
+- name: Unir el servidor a la VPN
+  when: netbird_agente_estado.rc != 0
+  tags: [netbird-agente]
+  block:
+    - name: Registrar el servidor con la clave de configuracion
+      ansible.builtin.command:
+        argv:
+          - timeout
+          - "180"
+          - netbird
+          - up
+          - --management-url
+          - "{{ netbird_url }}"
+          - --setup-key
+          - "{{ netbird_clave_leida.content | b64decode | trim }}"
+      no_log: true
+  rescue:
+    - name: Reiniciar el agente
+      ansible.builtin.systemd:
+        name: netbird
+        state: restarted
+
+    - name: Esperar a que el agente se conecte despues del reinicio
+      ansible.builtin.shell:
+        cmd: "timeout 15 netbird status 2>&1"
+      register: netbird_agente_reintento
+      changed_when: false
+      failed_when: false
+      until: "'Management: Connected' in netbird_agente_reintento.stdout"
+      retries: 12
+      delay: 5
+
+    - name: Consultar el estado y el registro del agente
+      ansible.builtin.shell:
+        cmd: |
+          echo "== netbird status"; timeout 10 netbird status 2>&1 | head -20
+          echo "== registro del agente"; tail -n 30 /var/log/netbird/client.log 2>&1 | cut -c1-240
+          echo "== nombre y certificado"; getent hosts {{ netbird_url | regex_replace('^https?://', '') }}
+          curl -sS -o /dev/null -w 'https: %{http_code}\n' {{ netbird_url }}/oauth2/.well-known/openid-configuration 2>&1
+      register: netbird_agente_diagnostico
+      changed_when: false
+      failed_when: false
+      when: "'Management: Connected' not in netbird_agente_reintento.stdout"
+
+    - name: Mostrar el diagnostico
+      ansible.builtin.debug:
+        msg: "{{ netbird_agente_diagnostico.stdout_lines }}"
+      when: netbird_agente_diagnostico is not skipped
+
+    - name: Detener el rol
+      ansible.builtin.fail:
+        msg: "No se pudo unir {{ inventory_hostname }} a la VPN, ni siquiera despues de reiniciar el agente. Ver el diagnostico de arriba."
+      when: "'Management: Connected' not in netbird_agente_reintento.stdout"
 
 - name: Esperar a que el agente este conectado
   ansible.builtin.shell:
-    cmd: "netbird status 2>&1"
+    cmd: "timeout 15 netbird status 2>&1"
   register: netbird_agente_conexion
   changed_when: false
   until: "'Management: Connected' in netbird_agente_conexion.stdout and 'Signal: Connected' in netbird_agente_conexion.stdout"

@@ -1,0 +1,19 @@
+{{ {
+  'url': netbird_config_url,
+  'directorio': netbird_config_dir,
+  'espera_segundos': 180,
+  'renovar_antes_dias': netbird_renovar_antes_dias,
+  'dueno': {'email': netbird_owner_email, 'nombre': netbird_owner_nombre},
+  'servicios': netbird_servicios,
+  'idp': {'nombre': netbird_idp_nombre, 'emisor': netbird_idp_emisor, 'client_id': netbird_idp_client_id},
+  'cuenta': {
+    'claim_grupos': netbird_claim_grupos,
+    'grupos_permitidos': netbird_grupos_permitidos,
+    'aprobacion_usuarios': netbird_aprobacion_usuarios,
+    'caducidad_dispositivos_horas': netbird_caducidad_dispositivos_horas
+  },
+  'grupos': netbird_grupos,
+  'claves': netbird_claves,
+  'politicas': netbird_politicas,
+  'politicas_eliminar': netbird_politicas_eliminar
+} | to_nice_json }}
