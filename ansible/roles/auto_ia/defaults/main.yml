@@ -1,0 +1,21 @@
+---
+# Rol auto_ia - n8n y Ollama en auto01 defaults
+
+auto_ia_dir: /opt/automatizacion
+auto_ia_subred: 172.31.251.0/24
+auto_ia_gateway: 172.31.251.1
+
+# Versiones
+auto_ia_imagen_n8n: "docker.n8n.io/n8nio/n8n:2.39.8"
+auto_ia_imagen_ollama: "ollama/ollama:0.40.6"
+
+# Modelo local. qwen2.5:3b
+auto_ia_modelo: "qwen2.5:3b"
+
+auto_ia_zona_horaria: America/Montevideo
+auto_ia_n8n_nombre: "auto01.{{ ipa_dominio }}"
+
+# Dueño n8n
+auto_ia_n8n_owner_email: "admin@{{ ipa_dominio }}"
+auto_ia_n8n_owner_nombre: Administrador
+auto_ia_n8n_owner_apellido: Automatizacion

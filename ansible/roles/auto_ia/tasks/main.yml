@@ -1,0 +1,173 @@
+---
+# ======================================
+#  Rol auto_ia - n8n y Ollama en auto01
+# ======================================
+
+- name: Comprobar los datos que el rol necesita
+  ansible.builtin.assert:
+    that:
+      - n8n_encryption_key | length >= 32
+      - n8n_owner_password | length >= 12
+      - n8n_owner_password is search('[A-Z]')
+      - n8n_owner_password is search('[a-z]')
+      - n8n_owner_password is search('[0-9]')
+      - n8n_owner_password_hash is match('^\\$2[aby]\\$[0-9]{2}\\$')
+      - n8n_owner_password_hash | length == 60
+      - auto_ia_subred in firewall_docker_subredes
+    fail_msg: >-
+      Faltan datos en inventory/host_vars/auto01. Secretos en Vault: n8n_encryption_key (32 caracteres o mas),
+      n8n_owner_password (12 o mas, con mayuscula, minuscula y numero) y n8n_owner_password_hash (su hash bcrypt,
+      de 60 caracteres, generado con la misma contrasena). Ademas, la subred {{ auto_ia_subred }} tiene que estar
+      en firewall_docker_subredes (ADR-010).
+  tags: [auto-ia]
+
+# Salida a internet
+- name: Comprobar la salida a internet de auto01
+  ansible.builtin.uri:
+    url: "{{ item }}"
+    timeout: 15
+    status_code: [200, 301, 302, 400, 401, 403, 404]
+  loop:
+    - https://registry-1.docker.io/v2/
+    - https://docker.n8n.io/v2/
+    - https://registry.ollama.ai/v2/
+  register: auto_ia_salida
+  failed_when: false
+  changed_when: false
+  tags: [auto-ia]
+
+- name: Detener si no hay salida a internet
+  ansible.builtin.assert:
+    that:
+      - auto_ia_salida.results | map(attribute='status') | select('lessthan', 1) | list | length == 0
+    fail_msg: >-
+      auto01 no llega a internet por HTTPS ({{ auto_ia_salida.results | selectattr('status', 'lessthan', 1) | map(attribute='item') | list }}).
+      La salida de la zona soc la da OPNsense: hace falta una regla que permita HTTPS desde 10.10.20.0/24 hacia
+      internet.
+  tags: [auto-ia]
+
+- name: Crear la carpeta de la automatizacion
+  ansible.builtin.file:
+    path: "{{ auto_ia_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  tags: [auto-ia]
+
+- name: Desplegar docker-compose.yml
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ auto_ia_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0600"
+  notify: automatizacion cambiada
+  tags: [auto-ia]
+
+- name: Aplicar los cambios pendientes
+  ansible.builtin.meta: flush_handlers
+  tags: [auto-ia]
+
+- name: Levantar n8n y Ollama
+  ansible.builtin.command:
+    cmd: docker compose up -d
+    chdir: "{{ auto_ia_dir }}"
+  register: auto_ia_up
+  changed_when: "'Started' in auto_ia_up.stderr or 'Created' in auto_ia_up.stderr or 'Recreated' in auto_ia_up.stderr"
+  tags: [auto-ia]
+
+#  n8n: espera, dueño por API y version
+- name: Esperar a que n8n responda
+  ansible.builtin.uri:
+    url: http://127.0.0.1:5678/healthz
+  register: auto_ia_n8n_salud
+  until: auto_ia_n8n_salud.status == 200
+  retries: 40
+  delay: 5
+  tags: [auto-ia]
+
+# dueño lo crea n8n
+- name: Iniciar sesion en n8n con el dueño
+  ansible.builtin.uri:
+    url: http://127.0.0.1:5678/rest/login
+    method: POST
+    body_format: json
+    body:
+      emailOrLdapLoginId: "{{ auto_ia_n8n_owner_email }}"
+      email: "{{ auto_ia_n8n_owner_email }}"
+      password: "{{ n8n_owner_password }}"
+    status_code: [200, 400, 401, 404, 422]
+  register: auto_ia_n8n_sesion
+  failed_when: false
+  changed_when: false
+  no_log: true
+  tags: [auto-ia, verificacion]
+
+- name: Informar el resultado del inicio de sesion
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'El dueño de n8n inicia sesion correctamente.' if auto_ia_n8n_sesion.status == 200 else
+      'Inicio de sesion del dueño: respuesta ' ~ auto_ia_n8n_sesion.status ~ '. Si es 404 o 422 es la forma de la API de esta version; probar en el navegador con ' ~ auto_ia_n8n_owner_email }}
+  tags: [auto-ia, verificacion]
+
+- name: Consultar la version de n8n
+  ansible.builtin.command:
+    cmd: docker compose exec -T n8n n8n --version
+    chdir: "{{ auto_ia_dir }}"
+  register: auto_ia_n8n_version
+  changed_when: false
+  tags: [auto-ia, verificacion]
+
+#  Ollama: modelo y prueba
+- name: Consultar los modelos de Ollama
+  ansible.builtin.command:
+    cmd: docker compose exec -T ollama ollama list
+    chdir: "{{ auto_ia_dir }}"
+  register: auto_ia_modelos
+  changed_when: false
+  tags: [auto-ia]
+
+- name: Descargar el modelo (unos 2 GB)
+  ansible.builtin.command:
+    cmd: "docker compose exec -T ollama ollama pull {{ auto_ia_modelo }}"
+    chdir: "{{ auto_ia_dir }}"
+  when: auto_ia_modelo not in auto_ia_modelos.stdout
+  async: 1800
+  poll: 15
+  tags: [auto-ia]
+
+# Resumen de ejemplo
+- name: Probar el modelo con un resumen de ejemplo
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - exec
+      - -T
+      - ollama
+      - ollama
+      - run
+      - "{{ auto_ia_modelo }}"
+      - >-
+        Resume en una frase en espanol, para un analista de seguridad: en las ultimas 24 horas hubo 3 alertas
+        de nivel 10 por fuerza bruta contra Keycloak desde 10.10.10.21 y se bloqueo ese origen durante 10 minutos.
+    chdir: "{{ auto_ia_dir }}"
+  register: auto_ia_prueba
+  async: 900
+  poll: 10
+  changed_when: false
+  tags: [auto-ia, verificacion]
+
+- name: Comprobar el estado de la automatizacion
+  ansible.builtin.assert:
+    that:
+      - auto_ia_n8n_version.stdout | trim == (auto_ia_imagen_n8n | split(':') | last)
+      - auto_ia_prueba.stdout | trim | length > 20
+    fail_msg: >-
+      Version de n8n: '{{ auto_ia_n8n_version.stdout | trim }}' (se esperaba {{ auto_ia_imagen_n8n | split(':') | last }}).
+      Respuesta del modelo: '{{ auto_ia_prueba.stdout | default('') | trim }}'
+    success_msg: >-
+      n8n {{ auto_ia_n8n_version.stdout | trim }} y {{ auto_ia_modelo }} funcionando. Respuesta del modelo:
+      {{ auto_ia_prueba.stdout | trim }}
+  tags: [auto-ia, verificacion]

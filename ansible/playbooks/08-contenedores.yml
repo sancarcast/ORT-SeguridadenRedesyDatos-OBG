@@ -4,7 +4,7 @@
 # =============================================================
 
 - name: Docker Engine
-  hosts: bastion01:nb01
+  hosts: bastion01:nb01:auto01
   become: true
   force_handlers: true
 

@@ -6,3 +6,9 @@ firewall_reglas_extra:
     puertos: [5678]
     origen:
       - "10.10.10.0/24"
+
+# n8n y ollama
+firewall_docker: true
+firewall_docker_subredes: ["172.17.0.0/16", "172.31.251.0/24"]
+firewall_docker_publicados:
+  - { descripcion: "n8n (interfaz y webhooks)", puertos: [5678], origen: ["10.10.10.0/24"] }

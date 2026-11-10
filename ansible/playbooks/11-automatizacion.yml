@@ -1,0 +1,13 @@
+---
+# ========================================
+#  Automatizacion: n8n y Ollama en auto01
+# ========================================
+
+- name: n8n y Ollama
+  hosts: auto01
+  become: true
+  force_handlers: true
+
+  roles:
+    - role: auto_ia
+      tags: [auto-ia]

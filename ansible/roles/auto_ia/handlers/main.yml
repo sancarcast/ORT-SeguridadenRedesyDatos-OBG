@@ -1,0 +1,6 @@
+---
+- name: recrear automatizacion
+  ansible.builtin.command:
+    cmd: docker compose up -d --force-recreate
+    chdir: "{{ auto_ia_dir }}"
+  listen: automatizacion cambiada
