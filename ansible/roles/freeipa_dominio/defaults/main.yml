@@ -33,7 +33,6 @@ ipa_grupos_hosts:
     hosts:
       - wazuh01.lab.cdg.uy
       - auto01.lab.cdg.uy
-      - gvm01.lab.cdg.uy
 
 # --- HBAC ---
 ipa_reglas_hbac:
