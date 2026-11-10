@@ -1,7 +1,7 @@
 ---
-# ======================================
+# =======================================
 #  Rol auto_ia - n8n y Ollama en auto01
-# ======================================
+# =======================================
 
 - name: Comprobar los datos que el rol necesita
   ansible.builtin.assert:
@@ -87,7 +87,7 @@
   delay: 5
   tags: [auto-ia]
 
-# dueño lo crea n8n
+# El dueño lo crea n8n
 - name: Iniciar sesion en n8n con el dueño
   ansible.builtin.uri:
     url: http://127.0.0.1:5678/rest/login
@@ -133,12 +133,14 @@
     cmd: "docker compose exec -T ollama ollama pull {{ auto_ia_modelo }}"
     chdir: "{{ auto_ia_dir }}"
   when: auto_ia_modelo not in auto_ia_modelos.stdout
+  register: auto_ia_descarga
   async: 1800
   poll: 15
   tags: [auto-ia]
 
 # Resumen de ejemplo
 - name: Probar el modelo con un resumen de ejemplo
+  when: auto_ia_descarga is changed or (auto_ia_probar_modelo | default(false) | bool)
   ansible.builtin.command:
     argv:
       - docker
@@ -148,6 +150,7 @@
       - ollama
       - ollama
       - run
+      - --nowordwrap
       - "{{ auto_ia_modelo }}"
       - >-
         Resume en una frase en espanol, para un analista de seguridad: en las ultimas 24 horas hubo 3 alertas
@@ -163,11 +166,11 @@
   ansible.builtin.assert:
     that:
       - auto_ia_n8n_version.stdout | trim == (auto_ia_imagen_n8n | split(':') | last)
-      - auto_ia_prueba.stdout | trim | length > 20
+      - auto_ia_prueba is skipped or (auto_ia_prueba.stdout | regex_replace('\\x1b\\[[0-9;]*[A-Za-z]', '') | trim | length > 20)
     fail_msg: >-
       Version de n8n: '{{ auto_ia_n8n_version.stdout | trim }}' (se esperaba {{ auto_ia_imagen_n8n | split(':') | last }}).
       Respuesta del modelo: '{{ auto_ia_prueba.stdout | default('') | trim }}'
     success_msg: >-
-      n8n {{ auto_ia_n8n_version.stdout | trim }} y {{ auto_ia_modelo }} funcionando. Respuesta del modelo:
-      {{ auto_ia_prueba.stdout | trim }}
+      n8n {{ auto_ia_n8n_version.stdout | trim }} y {{ auto_ia_modelo }} listos.
+      {{ 'Respuesta del modelo: ' ~ (auto_ia_prueba.stdout | regex_replace('\\x1b\\[[0-9;]*[A-Za-z]', '') | trim) if auto_ia_prueba is not skipped else 'Prueba del modelo omitida (ya estaba descargado; -e auto_ia_probar_modelo=true la fuerza).' }}
   tags: [auto-ia, verificacion]

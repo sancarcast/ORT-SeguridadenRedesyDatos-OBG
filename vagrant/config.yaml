@@ -88,15 +88,6 @@ vms:
     ip_zona: "10.10.20.12"
     rol: "n8n + Ollama - automatizacion no-code y enriquecimiento"
 
-  - name: gvm01
-    box: "debian/bookworm64"
-    ram: 4096
-    cpus: 2
-    zona: soc
-    ip_mgmt: "10.10.10.33"
-    ip_zona: "10.10.20.13"
-    rol: "Greenbone CE - escaneo de vulnerabilidades"
-
   # ---------- Zona DMZ ----------
   - name: nb01
     box: "debian/bookworm64"
