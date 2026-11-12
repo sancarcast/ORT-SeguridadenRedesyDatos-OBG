@@ -1,0 +1,6 @@
+---
+# Rol actualizaciones
+
+actualizaciones_reiniciar: true
+actualizaciones_limpiar_kernels: true
+actualizaciones_reinicio_espera: 600

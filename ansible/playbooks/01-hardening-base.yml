@@ -1,7 +1,7 @@
 ---
-# =============================================================
+# ==========================
 #  Playbook para hardening
-# =============================================================
+# ==========================
 
 - name: Endurecimiento base de la infraestructura
   hosts: all
@@ -11,6 +11,9 @@
   roles:
     - role: base
       tags: [base]
+
+    - role: actualizaciones
+      tags: [actualizaciones]
 
     - role: firewall_nftables
       tags: [firewall]

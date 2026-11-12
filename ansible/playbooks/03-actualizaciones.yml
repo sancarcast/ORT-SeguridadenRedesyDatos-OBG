@@ -5,47 +5,6 @@
   hosts: all
   become: true
 
-  tasks:
-
-    - name: Actualizar los paquetes (Debian)
-      ansible.builtin.apt:
-        upgrade: dist
-        update_cache: true
-        lock_timeout: 300
-      when: ansible_os_family == "Debian"
-      tags: [actualizaciones]
-
-    - name: Actualizar los paquetes (RHEL)
-      ansible.builtin.dnf:
-        name: "*"
-        state: latest
-      when: ansible_os_family == "RedHat"
-      tags: [actualizaciones]
-
-    - name: Comprobar si hace falta reiniciar (Debian)
-      ansible.builtin.stat:
-        path: /var/run/reboot-required
-      register: actualizaciones_reboot_deb
-      when: ansible_os_family == "Debian"
-      tags: [actualizaciones]
-
-    - name: Comprobar si hace falta reiniciar (RHEL)
-      ansible.builtin.command:
-        cmd: needs-restarting -r
-      register: actualizaciones_reboot_rhel
-      changed_when: false
-      failed_when: false
-      when: ansible_os_family == "RedHat"
-      tags: [actualizaciones]
-
-    - name: Reiniciar el host
-      ansible.builtin.reboot:
-        msg: "Reinicio tras aplicar actualizaciones (Ansible)"
-        reboot_timeout: 600
-      when: >-
-        (ansible_os_family == "Debian" and
-         actualizaciones_reboot_deb.stat.exists | default(false))
-        or
-        (ansible_os_family == "RedHat" and
-         actualizaciones_reboot_rhel.rc | default(0) == 1)
+  roles:
+    - role: actualizaciones
       tags: [actualizaciones]

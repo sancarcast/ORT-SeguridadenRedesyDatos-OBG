@@ -1,0 +1,84 @@
+---
+# =======================
+#  Rol actualizaciones
+# ======================
+
+# Debian
+- name: Actualizar los paquetes (Debian)
+  ansible.builtin.apt:
+    upgrade: dist
+    update_cache: true
+    lock_timeout: 300
+  when: ansible_os_family == "Debian"
+  tags: [actualizaciones]
+
+- name: Consultar el kernel en uso (Debian)
+  ansible.builtin.command:
+    cmd: uname -r
+  register: actualizaciones_kernel_en_uso
+  changed_when: false
+  when: ansible_os_family == "Debian"
+  tags: [actualizaciones]
+
+- name: Consultar el kernel mas nuevo instalado (Debian)
+  ansible.builtin.shell:
+    cmd: "ls -1 /boot/vmlinuz-* | sed 's|/boot/vmlinuz-||' | sort -V | tail -n 1"
+    executable: /bin/bash
+  register: actualizaciones_kernel_nuevo
+  changed_when: false
+  when: ansible_os_family == "Debian"
+  tags: [actualizaciones]
+
+- name: Reiniciar para usar el kernel nuevo (Debian)
+  ansible.builtin.reboot:
+    msg: "Reinicio para usar el kernel nuevo (Ansible)"
+    reboot_timeout: "{{ actualizaciones_reinicio_espera }}"
+  when:
+    - ansible_os_family == "Debian"
+    - actualizaciones_reiniciar | bool
+    - actualizaciones_kernel_en_uso.stdout | trim != actualizaciones_kernel_nuevo.stdout | trim
+  tags: [actualizaciones]
+
+- name: Quitar los paquetes y kernels que ya no se usan (Debian)
+  ansible.builtin.apt:
+    autoremove: true
+    purge: true
+    lock_timeout: 300
+  when:
+    - ansible_os_family == "Debian"
+    - actualizaciones_limpiar_kernels | bool
+  tags: [actualizaciones]
+
+#  RHEL
+- name: Actualizar los paquetes (RHEL)
+  ansible.builtin.dnf:
+    name: "*"
+    state: latest
+  when: ansible_os_family == "RedHat"
+  tags: [actualizaciones]
+
+- name: Comprobar si hace falta reiniciar (RHEL)
+  ansible.builtin.command:
+    cmd: needs-restarting -r
+  register: actualizaciones_reinicio_rhel
+  changed_when: false
+  failed_when: false
+  when: ansible_os_family == "RedHat"
+  tags: [actualizaciones]
+
+- name: Reiniciar el host (RHEL)
+  ansible.builtin.reboot:
+    msg: "Reinicio tras aplicar actualizaciones (Ansible)"
+    reboot_timeout: "{{ actualizaciones_reinicio_espera }}"
+  when:
+    - ansible_os_family == "RedHat"
+    - actualizaciones_reiniciar | bool
+    - actualizaciones_reinicio_rhel.rc | default(0) == 1
+  tags: [actualizaciones]
+
+#  Resultado
+- name: Informar el kernel
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }}: kernel en uso {{ actualizaciones_kernel_en_uso.stdout | trim }}, el mas nuevo instalado {{ actualizaciones_kernel_nuevo.stdout | trim }}"
+  when: ansible_os_family == "Debian"
+  tags: [actualizaciones, verificacion]
