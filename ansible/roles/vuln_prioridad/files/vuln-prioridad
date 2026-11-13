@@ -1,0 +1,765 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+import argparse
+import base64
+import csv
+import datetime
+import json
+import os
+import re
+import shutil
+import smtplib
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from email.message import EmailMessage
+
+RUTA_CONFIG = "/etc/vuln-prioridad/config.json"
+DEFECTO = {
+    "indexador_url": "https://127.0.0.1:9200",
+    "indexador_indice": "wazuh-states-vulnerabilities-*",
+    "indexador_usuario": "vuln-lector",
+    "indexador_clave_archivo": "/etc/vuln-prioridad/indexador.clave",
+    "indexador_ca": "/etc/vuln-prioridad/wazuh-ca.pem",
+    "indexador_verificar_nombre": False,
+    "kev_url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+    "epss_url": "https://api.first.org/data/v1/epss",
+    "cache_dir": "/var/lib/vuln-prioridad/cache",
+    "reportes_dir": "/var/lib/vuln-prioridad/reportes",
+    "cache_horas": 24,
+    "umbral_epss_alto": 0.10,
+    "umbral_epss_medio": 0.01,
+    "umbral_cvss_alto": 7.0,
+    "timeout": 30,
+    "reportes_conservar": 8,
+    "correo_activo": False,
+    "correo_servidor": "smtp.gmail.com",
+    "correo_puerto": 587,
+    "correo_seguridad": "starttls",
+    "correo_usuario": "",
+    "correo_clave_archivo": "/etc/vuln-prioridad/correo.clave",
+    "correo_desde": "",
+    "correo_para": [],
+    "correo_asunto": "Vulnerabilidades priorizadas ({fecha}): {p1} críticas, {p2} altas",
+}
+
+# Hallazgos
+CAMPOS = {
+    "cve": ("vulnerability.id", "data.vulnerability.cve", "cve"),
+    "agente": ("agent.name", "agente", "agent_name"),
+    "agente_id": ("agent.id", "agente_id"),
+    "so": ("host.os.full", "host.os.name", "so"),
+    "paquete": ("package.name", "data.vulnerability.package.name", "paquete"),
+    "version": ("package.version", "data.vulnerability.package.version", "version"),
+    "tipo": ("package.type", "tipo"),
+    "severidad": ("vulnerability.severity", "data.vulnerability.severity", "severidad"),
+    "cvss": ("vulnerability.score.base", "data.vulnerability.cvss.cvss3.base_score", "cvss"),
+    "descripcion": ("vulnerability.description", "descripcion"),
+    "publicado": ("vulnerability.published_at", "publicado"),
+    "detectado": ("vulnerability.detected_at", "detectado"),
+    "referencia": ("vulnerability.reference", "referencia"),
+}
+ORDEN_SEVERIDAD = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+NOMBRE_NIVEL = {1: "P1 CRITICA", 2: "P2 ALTA", 3: "P3 MEDIA", 4: "P4 BAJA"}
+PAQUETES_KERNEL = ("linux-image", "linux-headers", "linux-modules", "linux-kbuild", "kernel")
+
+
+class Error(Exception):
+    pass
+
+
+def aviso(texto):
+    print("AVISO: " + texto, file=sys.stderr)
+
+
+# configuracion y red
+
+def cargar_config(ruta):
+    cfg = dict(DEFECTO)
+    if ruta and os.path.exists(ruta):
+        try:
+            with open(ruta, encoding="utf-8") as f:
+                cfg.update(json.load(f))
+        except (OSError, ValueError) as e:
+            raise Error("No se pudo leer la configuracion %s: %s" % (ruta, e))
+    elif ruta and ruta != RUTA_CONFIG:
+        raise Error("No existe la configuracion %s" % ruta)
+    return cfg
+
+
+def contexto_ssl(cfg):
+    ctx = ssl.create_default_context()
+    ca = cfg.get("indexador_ca")
+    if ca and os.path.exists(ca):
+        ctx = ssl.create_default_context(cafile=ca)
+    ctx.check_hostname = bool(cfg.get("indexador_verificar_nombre"))
+    return ctx
+
+
+def http_json(url, cfg, metodo="GET", cuerpo=None, cabeceras=None, ctx=None):
+    datos = None if cuerpo is None else json.dumps(cuerpo).encode("utf-8")
+    req = urllib.request.Request(url, data=datos, method=metodo)
+    req.add_header("Accept", "application/json")
+    if datos is not None:
+        req.add_header("Content-Type", "application/json")
+    for k, v in (cabeceras or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=cfg["timeout"], context=ctx) as r:
+            texto = r.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        raise Error("%s %s respondio %s" % (metodo, url, e.code))
+    except (urllib.error.URLError, OSError, ssl.SSLError) as e:
+        raise Error("No se pudo consultar %s: %s" % (url, getattr(e, "reason", e)))
+    try:
+        return json.loads(texto) if texto.strip() else {}
+    except ValueError:
+        raise Error("%s no devolvio JSON" % url)
+
+
+# hallazgos
+
+def valor(doc, ruta):
+    if ruta in doc:
+        return doc[ruta]
+    actual = doc
+    for parte in ruta.split("."):
+        if isinstance(actual, dict) and parte in actual:
+            actual = actual[parte]
+        else:
+            return None
+    return actual
+
+
+def primero(doc, rutas):
+    for r in rutas:
+        v = valor(doc, r)
+        if v not in (None, "", []):
+            return v
+    return None
+
+
+def a_numero(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def normalizar(doc):
+    if isinstance(doc, dict) and isinstance(doc.get("_source"), dict):
+        doc = doc["_source"]
+    h = {k: primero(doc, rutas) for k, rutas in CAMPOS.items()}
+    h["cvss"] = a_numero(h["cvss"])
+    if h["cve"]:
+        h["cve"] = str(h["cve"]).strip().upper()
+    if isinstance(h["referencia"], list):
+        h["referencia"] = " ".join(str(x) for x in h["referencia"])
+    return h
+
+
+def claves_planas(doc, prefijo=""):
+    salida = []
+    for k, v in doc.items():
+        ruta = prefijo + k
+        if isinstance(v, dict):
+            salida.extend(claves_planas(v, ruta + "."))
+        else:
+            salida.append(ruta)
+    return salida
+
+
+def validar_hallazgos(crudos, hallazgos, origen):
+    if not crudos:
+        raise Error("%s no devolvio hallazgos. Hay que revisar que el detector de vulnerabilidades de Wazuh este "
+                    "activo y que los agentes ya hayan enviado su inventario." % origen)
+    utiles = [h for h in hallazgos if h["cve"] and h["agente"]]
+    if not utiles:
+        muestra = crudos[0]
+        if isinstance(muestra, dict) and isinstance(muestra.get("_source"), dict):
+            muestra = muestra["_source"]
+        campos = sorted(claves_planas(muestra))[:40]
+        raise Error("Hay %d registros, pero ninguno tiene CVE y nombre de agente en los campos esperados. Campos "
+                    "encontrados: %s" % (len(crudos), ", ".join(campos)))
+    return utiles
+
+
+def hallazgos_del_indexador(cfg):
+    clave_archivo = cfg["indexador_clave_archivo"]
+    try:
+        with open(clave_archivo, encoding="utf-8") as f:
+            clave = f.read().strip()
+    except OSError as e:
+        raise Error("No se pudo leer la clave del indexador (%s): %s" % (clave_archivo, e))
+    token = base64.b64encode(("%s:%s" % (cfg["indexador_usuario"], clave)).encode()).decode()
+    cab = {"Authorization": "Basic " + token}
+    ctx = contexto_ssl(cfg) if cfg["indexador_url"].startswith("https") else None
+    base = cfg["indexador_url"].rstrip("/")
+    ruta = "%s/%s/_search?scroll=2m" % (base, urllib.parse.quote(cfg["indexador_indice"], safe="*,-"))
+    cuerpo = {"size": 1000, "query": {"match_all": {}},
+              "_source": ["agent.*", "host.os.*", "package.name", "package.version", "package.type", "vulnerability.*"]}
+    crudos, scroll_id = [], None
+    try:
+        respuesta = http_json(ruta, cfg, "POST", cuerpo, cab, ctx)
+        while True:
+            scroll_id = respuesta.get("_scroll_id", scroll_id)
+            lote = respuesta.get("hits", {}).get("hits", [])
+            if not lote:
+                break
+            crudos.extend(lote)
+            respuesta = http_json(base + "/_search/scroll", cfg, "POST",
+                                  {"scroll": "2m", "scroll_id": scroll_id}, cab, ctx)
+    finally:
+        if scroll_id:
+            try:
+                http_json(base + "/_search/scroll", cfg, "DELETE", {"scroll_id": scroll_id}, cab, ctx)
+            except Error:
+                pass
+    return validar_hallazgos(crudos, [normalizar(d) for d in crudos], "El indexador")
+
+
+def hallazgos_de_archivo(ruta, origen="el archivo"):
+    try:
+        if ruta.lower().endswith(".csv"):
+            with open(ruta, encoding="utf-8-sig", newline="") as f:
+                crudos = list(csv.DictReader(f))
+        else:
+            with open(ruta, encoding="utf-8") as f:
+                contenido = json.load(f)
+            if isinstance(contenido, dict):
+                crudos = contenido.get("hallazgos") or contenido.get("hits", {}).get("hits") or []
+            else:
+                crudos = contenido
+    except (OSError, ValueError) as e:
+        raise Error("No se pudo leer el reporte %s: %s" % (ruta, e))
+    return validar_hallazgos(crudos, [normalizar(d) for d in crudos], "%s %s" % (origen, ruta))
+
+
+def ahora():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def guardar_reporte(cfg, hallazgos, origen):
+    carpeta = os.path.join(cfg["reportes_dir"], ahora().strftime("%Y-%m-%d_%H%M%S"))
+    os.makedirs(carpeta, exist_ok=True)
+    ruta_json = os.path.join(carpeta, "reporte-wazuh.json")
+    with open(ruta_json, "w", encoding="utf-8") as f:
+        json.dump({"generado": ahora().isoformat(timespec="seconds"), "origen": origen,
+                   "total": len(hallazgos), "hallazgos": hallazgos}, f, ensure_ascii=False, separators=(",", ":"))
+    with open(os.path.join(carpeta, "reporte-wazuh.csv"), "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(CAMPOS))
+        w.writeheader()
+        w.writerows(hallazgos)
+    enlace = os.path.join(cfg["reportes_dir"], "ultimo")
+    try:
+        if os.path.islink(enlace) or os.path.exists(enlace):
+            os.remove(enlace)
+        os.symlink(os.path.basename(carpeta), enlace)
+    except OSError as e:
+        aviso("no se pudo actualizar el enlace 'ultimo': %s" % e)
+    limpiar_reportes(cfg)
+    return carpeta, ruta_json
+
+
+def limpiar_reportes(cfg):
+    conservar = int(cfg.get("reportes_conservar") or 0)
+    if conservar <= 0:
+        return
+    base = cfg["reportes_dir"]
+    carpetas = sorted(d for d in os.listdir(base)
+                      if re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{6}", d) and os.path.isdir(os.path.join(base, d)))
+    for viejo in carpetas[:-conservar]:
+        try:
+            shutil.rmtree(os.path.join(base, viejo))
+        except OSError as e:
+            aviso("no se pudo borrar el reporte viejo %s: %s" % (viejo, e))
+
+
+def ubicar_reporte(cfg, arg):
+    if arg in (None, "ultimo"):
+        ruta = os.path.join(cfg["reportes_dir"], "ultimo", "reporte-wazuh.json")
+        if not os.path.exists(ruta):
+            raise Error("Todavia no hay un reporte. Generarlo con: vuln-prioridad exportar")
+        return ruta
+    if os.path.isdir(arg):
+        return os.path.join(arg, "reporte-wazuh.json")
+    return arg
+
+
+# fuentes de inteligencia
+
+def cache_ruta(cfg, nombre):
+    os.makedirs(cfg["cache_dir"], exist_ok=True)
+    return os.path.join(cfg["cache_dir"], nombre)
+
+
+def leer_cache(cfg, nombre):
+    try:
+        with open(cache_ruta(cfg, nombre), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def escribir_cache(cfg, nombre, datos):
+    ruta = cache_ruta(cfg, nombre)
+    with open(ruta + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(datos, f, ensure_ascii=False)
+    os.replace(ruta + ".tmp", ruta)
+
+
+def vigente(cfg, marca):
+    return marca is not None and (time.time() - marca) < cfg["cache_horas"] * 3600
+
+
+def cargar_kev(cfg, sin_red):
+    cache = leer_cache(cfg, "kev.json")
+    if cache and (sin_red or vigente(cfg, cache.get("descargado"))):
+        return cache, "cache"
+    if sin_red:
+        aviso("KEV: sin cache y con --sin-red; no se marcan CVE como explotados.")
+        return {"descargado": None, "version": None, "fecha": None, "cves": {}}, "sin datos"
+    try:
+        crudo = http_json(cfg["kev_url"], cfg)
+        cves = {v["cveID"].upper(): v for v in crudo.get("vulnerabilities", []) if v.get("cveID")}
+        if not cves:
+            raise Error("el catalogo KEV vino vacio")
+        nuevo = {"descargado": time.time(), "version": crudo.get("catalogVersion"),
+                 "fecha": crudo.get("dateReleased"), "cves": cves}
+        escribir_cache(cfg, "kev.json", nuevo)
+        return nuevo, "red"
+    except Error as e:
+        if cache:
+            aviso("KEV: %s. Se usa la cache de hace %.0f h." % (e, (time.time() - cache["descargado"]) / 3600))
+            return cache, "cache (sin red)"
+        aviso("KEV: %s y no hay cache; no se marcan CVE como explotados." % e)
+        return {"descargado": None, "version": None, "fecha": None, "cves": {}}, "sin datos"
+
+
+def cargar_epss(cfg, cves, sin_red):
+    cache = leer_cache(cfg, "epss.json") or {}
+    pendientes = [c for c in cves if c not in cache or (not sin_red and not vigente(cfg, cache[c].get("consultado")))]
+    origen = "cache"
+    if pendientes and not sin_red:
+        origen = "red"
+        for i in range(0, len(pendientes), 100):
+            lote = pendientes[i:i + 100]
+            url = cfg["epss_url"] + "?" + urllib.parse.urlencode({"cve": ",".join(lote)}, safe=",")
+            try:
+                crudo = http_json(url, cfg)
+            except Error as e:
+                aviso("EPSS: %s. Los CVE de ese lote quedan con la cache o sin dato." % e)
+                origen = "red parcial"
+                continue
+            devueltos = {}
+            for fila in crudo.get("data", []):
+                devueltos[fila["cve"].upper()] = {"epss": a_numero(fila.get("epss")),
+                                                  "percentil": a_numero(fila.get("percentile")),
+                                                  "fecha": fila.get("date")}
+            for c in lote:
+                d = devueltos.get(c, {"epss": None, "percentil": None, "fecha": None})
+                d["consultado"] = time.time()
+                cache[c] = d
+        escribir_cache(cfg, "epss.json", cache)
+    elif pendientes and sin_red:
+        origen = "cache (sin red)"
+    return {c: cache.get(c, {"epss": None, "percentil": None, "fecha": None}) for c in cves}, origen
+
+
+# priorizacion
+
+def clasificar(info, cfg):
+    kev = info["kev"]
+    if kev and kev.get("knownRansomwareCampaignUse") == "Known":
+        return 1, "En KEV y usado en campañas de ransomware"
+    if kev:
+        return 1, "En KEV: explotación activa confirmada"
+    epss, cvss = info["epss"], info["cvss"]
+    if epss is not None and epss >= cfg["umbral_epss_alto"]:
+        return 2, "EPSS %.1f%% (probabilidad de explotación alta)" % (epss * 100)
+    if (epss is not None and epss >= cfg["umbral_epss_medio"]) or (cvss is not None and cvss >= cfg["umbral_cvss_alto"]):
+        partes = []
+        if epss is not None and epss >= cfg["umbral_epss_medio"]:
+            partes.append("EPSS %.1f%%" % (epss * 100))
+        if cvss is not None and cvss >= cfg["umbral_cvss_alto"]:
+            partes.append("CVSS %.1f" % cvss)
+        return 3, " y ".join(partes)
+    return 4, "Sin explotación conocida y probabilidad baja"
+
+
+def enriquecer(cfg, hallazgos, sin_red):
+    por_cve = {}
+    for h in hallazgos:
+        c = por_cve.setdefault(h["cve"], {"cve": h["cve"], "hosts": set(), "paquetes": set(), "hallazgos": 0,
+                                          "cvss": None, "severidad": None, "descripcion": None, "versiones": set()})
+        c["hosts"].add(h["agente"])
+        if h["paquete"]:
+            c["paquetes"].add(h["paquete"])
+        if h["version"]:
+            c["versiones"].add("%s %s" % (h["paquete"], h["version"]))
+        c["hallazgos"] += 1
+        if h["cvss"] is not None and (c["cvss"] is None or h["cvss"] > c["cvss"]):
+            c["cvss"] = h["cvss"]
+        sev = (h["severidad"] or "").strip()
+        if sev and ORDEN_SEVERIDAD.get(sev.lower(), 0) >= ORDEN_SEVERIDAD.get((c["severidad"] or "").lower(), 0):
+            c["severidad"] = sev
+        if not c["descripcion"] and h["descripcion"]:
+            c["descripcion"] = h["descripcion"]
+    kev, origen_kev = cargar_kev(cfg, sin_red)
+    epss, origen_epss = cargar_epss(cfg, sorted(por_cve), sin_red)
+    for cve, c in por_cve.items():
+        c["hosts"], c["paquetes"], c["versiones"] = sorted(c["hosts"]), sorted(c["paquetes"]), sorted(c["versiones"])
+        c["kev"] = kev["cves"].get(cve)
+        c["ransomware"] = bool(c["kev"] and c["kev"].get("knownRansomwareCampaignUse") == "Known")
+        e = epss.get(cve, {})
+        c["epss"], c["percentil"], c["epss_fecha"] = e.get("epss"), e.get("percentil"), e.get("fecha")
+        c["nivel"], c["razon"] = clasificar(c, cfg)
+    ranking = sorted(por_cve.values(), key=lambda c: (c["nivel"], not c["ransomware"], c["kev"] is None,
+                                                      -(c["epss"] or 0), -(c["cvss"] or 0), c["cve"]))
+    fuentes = {"kev": origen_kev, "kev_catalogo": kev.get("version"), "kev_fecha": kev.get("fecha"),
+               "kev_entradas": len(kev["cves"]), "epss": origen_epss}
+    return ranking, fuentes
+
+
+def accion_para(paquete, tipo):
+    if paquete.startswith(PAQUETES_KERNEL):
+        return "Actualizar el kernel, reiniciar y quitar los kernels viejos (rol actualizaciones)"
+    if (tipo or "").lower() == "rpm":
+        return "dnf update %s" % paquete
+    return "apt-get install --only-upgrade %s" % paquete
+
+
+def acciones_por_host(hallazgos, ranking):
+    nivel = {c["cve"]: c["nivel"] for c in ranking}
+    hosts = {}
+    for h in hallazgos:
+        d = hosts.setdefault(h["agente"], {"host": h["agente"], "cves": set(), "paquetes": {}})
+        d["cves"].add(h["cve"])
+        if h["paquete"]:
+            p = d["paquetes"].setdefault(h["paquete"], {"paquete": h["paquete"], "tipo": h["tipo"], "cves": set()})
+            p["cves"].add(h["cve"])
+    salida = []
+    for d in hosts.values():
+        paquetes = []
+        for p in d["paquetes"].values():
+            mejor = min(nivel[c] for c in p["cves"])
+            paquetes.append({"paquete": p["paquete"], "cves": len(p["cves"]), "nivel": mejor,
+                             "p1": sum(1 for c in p["cves"] if nivel[c] == 1),
+                             "accion": accion_para(p["paquete"], p["tipo"])})
+        paquetes.sort(key=lambda p: (p["nivel"], -p["p1"], -p["cves"], p["paquete"]))
+        cuentas = {n: sum(1 for c in d["cves"] if nivel[c] == n) for n in (1, 2, 3, 4)}
+        salida.append({"host": d["host"], "cves": len(d["cves"]), "por_nivel": cuentas, "paquetes": paquetes})
+    salida.sort(key=lambda d: (-d["por_nivel"][1], -d["por_nivel"][2], -d["cves"], d["host"]))
+    return salida
+
+
+# salida
+
+def recortar(texto, ancho):
+    texto = str(texto)
+    return texto if len(texto) <= ancho else texto[:ancho - 1] + "…"
+
+
+def pct(v):
+    return "-" if v is None else "%.1f%%" % (v * 100)
+
+
+def tabla(filas, columnas):
+    anchos = [max([len(t)] + [len(f[i]) for f in filas]) for i, (t, _) in enumerate(columnas)]
+    linea = "  ".join(t.ljust(a) for (t, _), a in zip(columnas, anchos))
+    salida = [linea, "  ".join("-" * a for a in anchos)]
+    for f in filas:
+        salida.append("  ".join(f[i].rjust(a) if columnas[i][1] == "d" else f[i].ljust(a) for i, a in enumerate(anchos)))
+    return "\n".join(salida)
+
+
+def tabla_ranking(ranking, top):
+    cols = [("#", "d"), ("PRIORIDAD", "i"), ("CVE", "i"), ("RANSOM", "i"), ("KEV", "i"), ("EPSS", "d"),
+            ("PERCENTIL", "d"), ("CVSS", "d"), ("SEVERIDAD", "i"), ("HOSTS", "d"), ("PAQUETES", "i")]
+    filas = []
+    for i, c in enumerate(ranking[:top], 1):
+        filas.append([str(i), NOMBRE_NIVEL[c["nivel"]], c["cve"], "SI" if c["ransomware"] else "no",
+                      "SI" if c["kev"] else "no", pct(c["epss"]), pct(c["percentil"]),
+                      "-" if c["cvss"] is None else "%.1f" % c["cvss"], c["severidad"] or "-",
+                      str(len(c["hosts"])), recortar(", ".join(c["paquetes"]), 38)])
+    return tabla(filas, cols)
+
+
+def texto_acciones(acciones, max_paquetes=3):
+    lineas = []
+    for d in acciones:
+        n = d["por_nivel"]
+        lineas.append("%s: %d CVE (P1 %d, P2 %d, P3 %d, P4 %d)" % (d["host"], d["cves"], n[1], n[2], n[3], n[4]))
+        for p in d["paquetes"][:max_paquetes]:
+            lineas.append("    %-3s %-34s %3d CVE   %s" % (NOMBRE_NIVEL[p["nivel"]].split()[0], recortar(p["paquete"], 34),
+                                                          p["cves"], p["accion"]))
+    return "\n".join(lineas)
+
+
+def resumen_md(ranking, acciones, hallazgos, fuentes, top, origen):
+    n = {k: sum(1 for c in ranking if c["nivel"] == k) for k in (1, 2, 3, 4)}
+    l = ["# Vulnerabilidades priorizadas", "",
+         "Generado: %s. Origen: %s." % (ahora().strftime("%Y-%m-%d %H:%M UTC"), origen), "",
+         "- Hallazgos de Wazuh: **%d** en **%d** hosts, con **%d** CVE distintos." %
+         (len(hallazgos), len({h["agente"] for h in hallazgos}), len(ranking)),
+         "- Prioridad 1 (KEV o ransomware): **%d** · prioridad 2 (EPSS alto): **%d** · prioridad 3: **%d** · prioridad 4: **%d**." %
+         (n[1], n[2], n[3], n[4]),
+         "- Fuentes: KEV %s (%s entradas, %s) y EPSS (%s)." %
+         (fuentes["kev_catalogo"] or "sin datos", fuentes["kev_entradas"], fuentes["kev"], fuentes["epss"]), "",
+         "## Lo más crítico", "",
+         "| # | Prioridad | CVE | Ransomware | KEV | EPSS | CVSS | Hosts | Paquetes |", "|---|---|---|---|---|---|---|---|---|"]
+    for i, c in enumerate(ranking[:top], 1):
+        l.append("| %d | %s | %s | %s | %s | %s | %s | %d | %s |" % (
+            i, NOMBRE_NIVEL[c["nivel"]], c["cve"], "sí" if c["ransomware"] else "no", "sí" if c["kev"] else "no",
+            pct(c["epss"]), "-" if c["cvss"] is None else "%.1f" % c["cvss"], len(c["hosts"]),
+            recortar(", ".join(c["paquetes"]), 40)))
+    l += ["", "## Una acción por host", ""]
+    for d in acciones:
+        nn = d["por_nivel"]
+        l.append("### %s: %d CVE (P1 %d, P2 %d, P3 %d, P4 %d)" % (d["host"], d["cves"], nn[1], nn[2], nn[3], nn[4]))
+        for p in d["paquetes"][:5]:
+            l.append("- `%s` (%d CVE, %s): %s" % (p["paquete"], p["cves"], NOMBRE_NIVEL[p["nivel"]].split()[0], p["accion"]))
+        l.append("")
+    l += ["## Cómo se priorizó", "",
+          "1. **P1:** el CVE está en el catálogo KEV de CISA (explotación activa); primero los que además se usan en ransomware.",
+          "2. **P2:** EPSS mayor o igual a 10%.", "3. **P3:** EPSS mayor o igual a 1%, o CVSS mayor o igual a 7.",
+          "4. **P4:** el resto.", "", "Dentro de cada nivel se ordena por EPSS y por CVSS."]
+    return "\n".join(l) + "\n"
+
+
+def serializable(c):
+    return {k: (sorted(v) if isinstance(v, set) else v) for k, v in c.items()}
+
+
+def escribir_salidas(carpeta, ranking, acciones, hallazgos, fuentes, top, origen):
+    os.makedirs(carpeta, exist_ok=True)
+    with open(os.path.join(carpeta, "ranking.json"), "w", encoding="utf-8") as f:
+        json.dump({"fuentes": fuentes, "ranking": [serializable(c) for c in ranking], "acciones_por_host": acciones},
+                  f, ensure_ascii=False, indent=1)
+    with open(os.path.join(carpeta, "ranking.csv"), "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["prioridad", "cve", "ransomware", "kev", "epss", "percentil", "cvss", "severidad", "hosts",
+                    "paquetes", "razon", "kev_fecha_alta", "kev_accion_requerida"])
+        for c in ranking:
+            k = c["kev"] or {}
+            w.writerow([NOMBRE_NIVEL[c["nivel"]], c["cve"], "si" if c["ransomware"] else "no", "si" if c["kev"] else "no",
+                        "" if c["epss"] is None else c["epss"], "" if c["percentil"] is None else c["percentil"],
+                        "" if c["cvss"] is None else c["cvss"], c["severidad"] or "", " ".join(c["hosts"]),
+                        " ".join(c["paquetes"]), c["razon"], k.get("dateAdded", ""), k.get("requiredAction", "")])
+    with open(os.path.join(carpeta, "resumen.md"), "w", encoding="utf-8") as f:
+        f.write(resumen_md(ranking, acciones, hallazgos, fuentes, top, origen))
+    compacto = {"fecha": ahora().strftime("%Y-%m-%d"), "hallazgos": len(hallazgos), "cves": len(ranking),
+                "hosts": len({h["agente"] for h in hallazgos}),
+                "por_prioridad": {"P%d" % k: sum(1 for c in ranking if c["nivel"] == k) for k in (1, 2, 3, 4)},
+                "top": [{"cve": c["cve"], "prioridad": "P%d" % c["nivel"], "razon": c["razon"], "ransomware": c["ransomware"],
+                         "kev": bool(c["kev"]), "epss": c["epss"], "cvss": c["cvss"], "hosts": c["hosts"],
+                         "paquetes": c["paquetes"]} for c in ranking[:10]],
+                "acciones_por_host": [{"host": d["host"], "cves": d["cves"], "p1": d["por_nivel"][1], "p2": d["por_nivel"][2],
+                                       "paquetes": [{"paquete": p["paquete"], "cves": p["cves"], "accion": p["accion"]}
+                                                    for p in d["paquetes"][:3]]} for d in acciones]}
+    with open(os.path.join(carpeta, "resumen-compacto.json"), "w", encoding="utf-8") as f:
+        json.dump(compacto, f, ensure_ascii=False, indent=1)
+
+
+# correo
+
+def texto_correo(c, carpeta):
+    pp = c["por_prioridad"]
+    l = ["Vulnerabilidades priorizadas (%s)" % c["fecha"], "",
+         "Hallazgos de Wazuh: %d en %d hosts, con %d CVE distintos." % (c["hallazgos"], c["hosts"], c["cves"]),
+         "P1 (KEV o ransomware): %d · P2 (EPSS alto): %d · P3: %d · P4: %d" % (pp["P1"], pp["P2"], pp["P3"], pp["P4"]), "",
+         "Lo más crítico:"]
+    for i, t in enumerate(c["top"], 1):
+        l.append("%2d. %s  %s  |  %s  |  CVSS %s  |  %d hosts  |  %s" % (
+            i, t["cve"], t["prioridad"], t["razon"], "-" if t["cvss"] is None else "%.1f" % t["cvss"], len(t["hosts"]),
+            recortar(", ".join(t["paquetes"]), 40)))
+    l += ["", "Una acción por host (lo que más pesa en cada uno):"]
+    for d in c["acciones_por_host"]:
+        l.append("%s: %d CVE (P1 %d, P2 %d)" % (d["host"], d["cves"], d["p1"], d["p2"]))
+        for p in d["paquetes"]:
+            l.append("    - %s (%d CVE): %s" % (p["paquete"], p["cves"], p["accion"]))
+    l += ["", "Adjuntos: ranking.csv (todos los CVE ordenados) y resumen.md.", "Reporte completo en el servidor: %s" % carpeta, ""]
+    return "\n".join(l)
+
+
+def enviar_correo(cfg, carpeta):
+    for k in ("correo_servidor", "correo_usuario"):
+        if not cfg.get(k):
+            raise Error("Falta %s en la configuracion del correo." % k)
+    if not cfg.get("correo_para"):
+        raise Error("Falta correo_para (los destinatarios) en la configuracion del correo.")
+    try:
+        with open(os.path.join(carpeta, "resumen-compacto.json"), encoding="utf-8") as f:
+            compacto = json.load(f)
+        with open(os.path.join(carpeta, "ranking.csv"), "rb") as f:
+            csv_bytes = f.read()
+        with open(os.path.join(carpeta, "resumen.md"), "rb") as f:
+            md_bytes = f.read()
+    except (OSError, ValueError) as e:
+        raise Error("Faltan los archivos del reporte priorizado en %s (primero: vuln-prioridad priorizar): %s" % (carpeta, e))
+    try:
+        with open(cfg["correo_clave_archivo"], encoding="utf-8") as f:
+            clave = f.read().strip()
+    except OSError as e:
+        raise Error("No se pudo leer la clave del correo (%s): %s" % (cfg["correo_clave_archivo"], e))
+    desde = cfg.get("correo_desde") or cfg["correo_usuario"]
+    msg = EmailMessage()
+    msg["From"], msg["To"] = desde, ", ".join(cfg["correo_para"])
+    msg["Subject"] = cfg["correo_asunto"].format(fecha=compacto["fecha"], p1=compacto["por_prioridad"]["P1"],
+                                                 p2=compacto["por_prioridad"]["P2"])
+    msg.set_content(texto_correo(compacto, carpeta))
+    msg.add_attachment(csv_bytes, maintype="text", subtype="csv", filename="ranking.csv")
+    msg.add_attachment(md_bytes, maintype="text", subtype="markdown", filename="resumen.md")
+    seguridad = cfg.get("correo_seguridad", "starttls")
+    try:
+        if seguridad == "ssl":
+            servidor = smtplib.SMTP_SSL(cfg["correo_servidor"], cfg["correo_puerto"], timeout=cfg["timeout"],
+                                        context=ssl.create_default_context())
+        else:
+            servidor = smtplib.SMTP(cfg["correo_servidor"], cfg["correo_puerto"], timeout=cfg["timeout"])
+        with servidor:
+            servidor.ehlo()
+            if seguridad == "starttls":
+                servidor.starttls(context=ssl.create_default_context())
+                servidor.ehlo()
+            servidor.login(cfg["correo_usuario"], clave)
+            servidor.send_message(msg, from_addr=desde, to_addrs=cfg["correo_para"])
+    except smtplib.SMTPAuthenticationError:
+        raise Error("El servidor de correo rechazo el usuario o la clave. En Gmail hace falta una contraseña de "
+                    "aplicación (con la verificación en dos pasos activada), no la clave de la cuenta.")
+    except (smtplib.SMTPException, OSError, ssl.SSLError) as e:
+        raise Error("No se pudo enviar el correo por %s:%s: %s" % (cfg["correo_servidor"], cfg["correo_puerto"], e))
+    print("Correo enviado a %s (%s)." % (", ".join(cfg["correo_para"]), msg["Subject"]))
+
+
+# comandos
+
+def filtrar_host(hallazgos, host):
+    if not host:
+        return hallazgos
+    filtrados = [h for h in hallazgos if h["agente"] == host]
+    if not filtrados:
+        raise Error("El reporte no tiene hallazgos del host %s. Hosts: %s" %
+                    (host, ", ".join(sorted({h["agente"] for h in hallazgos}))))
+    return filtrados
+
+
+def cmd_exportar(args, cfg):
+    t0 = time.monotonic()
+    hallazgos = hallazgos_del_indexador(cfg)
+    carpeta, ruta = guardar_reporte(cfg, hallazgos, "indexador de Wazuh")
+    hosts = sorted({h["agente"] for h in hallazgos})
+    print("Reporte de vulnerabilidades de Wazuh: %d hallazgos, %d CVE distintos, %d hosts (%s)." %
+          (len(hallazgos), len({h["cve"] for h in hallazgos}), len(hosts), ", ".join(hosts)))
+    print("Guardado en %s (reporte-wazuh.json y reporte-wazuh.csv). Tardó %.0f s." % (carpeta, time.monotonic() - t0))
+    return ruta
+
+
+def cmd_priorizar(args, cfg, ruta=None):
+    t0 = time.monotonic()
+    ruta = ruta or ubicar_reporte(cfg, args.reporte)
+    hallazgos = filtrar_host(hallazgos_de_archivo(ruta, "El reporte"), args.host)
+    ranking, fuentes = enriquecer(cfg, hallazgos, args.sin_red)
+    acciones = acciones_por_host(hallazgos, ranking)
+    n = {k: sum(1 for c in ranking if c["nivel"] == k) for k in (1, 2, 3, 4)}
+    print("Reporte: %s" % ruta)
+    print("%d hallazgos, %d CVE distintos, %d hosts." % (len(hallazgos), len(ranking), len(acciones)))
+    print("Fuentes: KEV %s (%d entradas, %s); EPSS (%s)." % (fuentes["kev_catalogo"] or "sin datos", fuentes["kev_entradas"],
+                                                            fuentes["kev"], fuentes["epss"]))
+    print("Prioridades: P1 %d · P2 %d · P3 %d · P4 %d" % (n[1], n[2], n[3], n[4]))
+    print("\n== Lo más crítico (primeros %d) ==" % min(args.top, len(ranking)))
+    print(tabla_ranking(ranking, args.top))
+    print("\n== Una acción por host ==")
+    print(texto_acciones(acciones))
+    carpeta = args.salida or os.path.dirname(os.path.abspath(ruta))
+    try:
+        escribir_salidas(carpeta, ranking, acciones, hallazgos, fuentes, args.top, ruta)
+        print("\nArchivos en %s: resumen.md, ranking.csv, ranking.json y resumen-compacto.json. Tardó %.0f s." %
+              (carpeta, time.monotonic() - t0))
+    except OSError as e:
+        aviso("no se pudieron escribir los archivos en %s: %s" % (carpeta, e))
+    return carpeta
+
+
+def cmd_cve(args, cfg):
+    cve = args.cve.strip().upper()
+    ruta = ubicar_reporte(cfg, args.reporte)
+    hallazgos = hallazgos_de_archivo(ruta, "El reporte")
+    del_cve = [h for h in hallazgos if h["cve"] == cve]
+    if not del_cve:
+        raise Error("%s no está en el reporte %s. Para ver CVE que sí están: vuln-prioridad priorizar" % (cve, ruta))
+    ranking, fuentes = enriquecer(cfg, del_cve, args.sin_red)
+    c = ranking[0]
+    k = c["kev"] or {}
+    print("%s   %s" % (cve, NOMBRE_NIVEL[c["nivel"]]))
+    print("Motivo:        %s" % c["razon"])
+    print("Severidad:     %s   CVSS: %s" % (c["severidad"] or "-", "-" if c["cvss"] is None else "%.1f" % c["cvss"]))
+    print("EPSS:          %s (percentil %s, al %s)" % (pct(c["epss"]), pct(c["percentil"]), c["epss_fecha"] or "sin fecha"))
+    if k:
+        print("KEV:           SI, agregado el %s; vence el %s" % (k.get("dateAdded", "?"), k.get("dueDate", "?")))
+        print("Ransomware:    %s" % ("SI, conocido" if c["ransomware"] else "no conocido"))
+        print("Nombre:        %s" % k.get("vulnerabilityName", "-"))
+        print("Acción CISA:   %s" % k.get("requiredAction", "-"))
+    else:
+        print("KEV:           no está en el catálogo de CISA")
+        print("Ransomware:    no conocido")
+    print("Afecta a:      %s" % ", ".join(c["hosts"]))
+    print("Paquetes:      %s" % "; ".join(c["versiones"] or c["paquetes"]))
+    if c["descripcion"]:
+        print("Descripción:   %s" % recortar(c["descripcion"], 300))
+    print("Fuentes:       KEV %s (%s); EPSS (%s)" % (fuentes["kev_catalogo"] or "sin datos", fuentes["kev"], fuentes["epss"]))
+
+
+def cmd_semanal(args, cfg):
+    ruta = cmd_exportar(args, cfg)
+    print()
+    carpeta = cmd_priorizar(args, cfg, ruta)
+    if (args.correo or cfg.get("correo_activo")) and not args.sin_correo:
+        print()
+        enviar_correo(cfg, carpeta)
+
+
+def cmd_correo(args, cfg):
+    ruta = ubicar_reporte(cfg, args.reporte)
+    enviar_correo(cfg, os.path.dirname(os.path.abspath(ruta)))
+
+
+def main():
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
+    p = argparse.ArgumentParser(prog="vuln-prioridad", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--config", default=RUTA_CONFIG, help="archivo de configuracion (por defecto %s)" % RUTA_CONFIG)
+    sub = p.add_subparsers(dest="comando", required=True)
+    comunes = argparse.ArgumentParser(add_help=False)
+    comunes.add_argument("--reporte", help="reporte a procesar: carpeta, .json o .csv (por defecto el último)")
+    comunes.add_argument("--sin-red", action="store_true", help="usar solo la cache de KEV y EPSS")
+    comunes.add_argument("--top", type=int, default=15, help="cuántos CVE mostrar (por defecto 15)")
+    comunes.add_argument("--host", help="considerar solo este host")
+    comunes.add_argument("--salida", help="carpeta para ranking.csv, resumen.md y demás (por defecto, la del reporte)")
+    sub.add_parser("exportar", help="bajar los hallazgos de Wazuh a un reporte")
+    sub.add_parser("priorizar", parents=[comunes], help="ordenar lo más crítico")
+    c = sub.add_parser("cve", parents=[comunes], help="detalle de un CVE del reporte")
+    c.add_argument("cve", help="por ejemplo CVE-2024-1086")
+    s = sub.add_parser("semanal", parents=[comunes], help="exportar y priorizar (y enviar el correo si está activo)")
+    s.add_argument("--correo", action="store_true", help="enviar el correo aunque correo_activo sea falso")
+    s.add_argument("--sin-correo", action="store_true", help="no enviar el correo aunque correo_activo sea verdadero")
+    m = sub.add_parser("correo", help="enviar por correo el último reporte priorizado")
+    m.add_argument("--reporte", help="carpeta o archivo del reporte (por defecto el último)")
+    args = p.parse_args()
+    try:
+        cfg = cargar_config(args.config)
+        {"exportar": cmd_exportar, "priorizar": cmd_priorizar, "cve": cmd_cve, "semanal": cmd_semanal, "correo": cmd_correo}[args.comando](args, cfg)
+    except Error as e:
+        print("ERROR: %s" % e, file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

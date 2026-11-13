@@ -1,0 +1,11 @@
+# Gestionado por Ansible (rol vuln_prioridad)
+[Unit]
+Description=Reporte semanal de vulnerabilidades priorizado
+
+[Timer]
+OnCalendar={{ vuln_semanal_calendario }}
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,39 +1,53 @@
 ---
-# Rol netbird_config - configuracion de NetBird por su API
+# Rol netbird_config - configuracion de NetBird por su API, sin pasos manuales
 
+# API del servidor, directo al contenedor
 netbird_config_url: "http://127.0.0.1:8081"
+
+# Donde viven los tokens y las claves que genera la automatizacion
 netbird_config_dir: /etc/netbird/automatizacion
+
+# Carpeta de docker compose del servidor
 netbird_config_compose_dir: /opt/netbird
+
+# Volumen con la base de datos de NetBird
 netbird_config_volumen: netbird_netbird_data
+
+# Dominio de la cuenta unica de NetBird
 netbird_dominio_cuenta: netbird.selfhosted
 
-# owner
+# El dueño se crea al inicializar la instancia
 netbird_owner_email: "admin@{{ ipa_dominio }}"
 netbird_owner_nombre: Administrador
 
-# Usuarios de servicio
+# Usuarios de servicio con su token
 netbird_servicios:
   - { nombre: automatizacion, archivo: token, vigencia_dias: 365 }
   - { nombre: wazuh-ra, archivo: token-wazuh-ra, vigencia_dias: 365 }
 netbird_renovar_antes_dias: 30
 
-# Keycloak como proveedor de identidades
+# Keycloak como Idp
 netbird_idp_nombre: Keycloak
 netbird_idp_emisor: "https://sso.{{ ipa_dominio }}/realms/cdg"
 netbird_idp_client_id: netbird
 
 # Ajustes de la cuenta
 netbird_claim_grupos: groups
+
+# Solo entran a NetBird las personas con alguno de estos roles de Keycloak
 netbird_grupos_permitidos: [grp-adm-infra, grp-op-soc]
+
+# Un despliegue desde cero no puede aprobar a mano a quien todavia no ingreso
 netbird_aprobacion_usuarios: false
 netbird_caducidad_dispositivos_horas: 8
 
 # Grupos propios
-netbird_grupos: [bastion]
+netbird_grupos: [bastion, wazuh]
 
-# Clave de confi del bastio
+# Clave de configuracion del bastion
 netbird_claves:
   - { nombre: bastion01, archivo: bastion01, grupos: [bastion], tipo: reusable, usos: 5, vigencia_dias: 30 }
+  - { nombre: wazuh01, archivo: wazuh01, grupos: [wazuh], tipo: reusable, usos: 5, vigencia_dias: 30 }
 
 # Politicas por rol
 netbird_politicas:
@@ -45,5 +59,11 @@ netbird_politicas:
     descripcion: "SOC: solo la consola web del bastion"
     reglas:
       - { nombre: web, accion: accept, protocolo: tcp, puertos: ["443"], bidireccional: false, origen: [grp-op-soc], destino: [bastion] }
+  # Wazuh: solo el SOC llega a su interfaz
+  - nombre: soc-a-wazuh
+    descripcion: "SOC: interfaz web de Wazuh"
+    reglas:
+      - { nombre: web, accion: accept, protocolo: tcp, puertos: ["443"], bidireccional: false, origen: [grp-op-soc], destino: [wazuh] }
+
 # La cuenta nueva trae una politica que permite todo con todo
 netbird_politicas_eliminar: [Default]

@@ -1,0 +1,12 @@
+---
+# =============================================================
+#  Gestion de vulnerabilidades: reporte de Wazuh priorizado con EPSS, KEV y ransomware
+# =============================================================
+
+- name: Reporte de vulnerabilidades priorizado
+  hosts: wazuh01
+  become: true
+
+  roles:
+    - role: vuln_prioridad
+      tags: [vuln]

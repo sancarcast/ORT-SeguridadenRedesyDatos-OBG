@@ -1,0 +1,39 @@
+---
+# Rol vuln_prioridad - reporte de vulnerabilidades de Wazuh priorizado con EPSS, KEV y ransomware
+
+vuln_dir_config: /etc/vuln-prioridad
+vuln_dir_datos: /var/lib/vuln-prioridad
+vuln_usuario_sistema: vulnprio
+vuln_wazuh_install_dir: "{{ wazuh_install_dir | default('/root') }}"
+
+vuln_indexador_url: "https://127.0.0.1:9200"
+vuln_indexador_indice: "wazuh-states-vulnerabilities-*"
+vuln_indexador_usuario: vuln-lector
+vuln_indexador_rol: vuln_lector
+vuln_indexador_ca_origen: /etc/wazuh-indexer/certs/root-ca.pem
+
+# Fuentes de inteligencia
+vuln_kev_url: "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+vuln_epss_url: "https://api.first.org/data/v1/epss"
+vuln_cache_horas: 24
+
+# Priorizacion de CVE
+vuln_umbral_epss_alto: 0.10
+vuln_umbral_epss_medio: 0.01
+vuln_umbral_cvss_alto: 7.0
+
+# Reporte automatico los lunes a las 07:00
+vuln_semanal_calendario: "Mon *-*-* 07:00:00"
+
+# Reportes que se conservan
+vuln_reportes_conservar: 8
+
+# Correo con el reporte priorizado
+vuln_correo_activo: false
+vuln_correo_servidor: smtp.gmail.com
+vuln_correo_puerto: 587
+vuln_correo_seguridad: starttls
+vuln_correo_usuario: ""
+vuln_correo_desde: ""
+vuln_correo_para: []
+vuln_correo_asunto: "Vulnerabilidades priorizadas ({fecha}): {p1} críticas, {p2} altas"

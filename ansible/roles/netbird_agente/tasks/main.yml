@@ -67,13 +67,20 @@
     lock_timeout: 300
   tags: [netbird-agente, paquetes]
 
-# actualizacion general no debe cambiar el cliente sin avisar
-
+# Una actualizacion general no debe cambiar el cliente sin avisar
 - name: Retener el paquete
   ansible.builtin.dpkg_selections:
     name: netbird
     selection: hold
   tags: [netbird-agente, paquetes]
+
+- name: Fijar la direccion del servidor de la VPN (red de gestion)
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '\s{{ netbird_agente_nombre_servidor | regex_escape }}\s*$'
+    line: "{{ netbird_agente_ip_servidor }} {{ netbird_agente_nombre_servidor }}"
+  when: netbird_agente_ip_servidor | length > 0
+  tags: [netbird-agente]
 
 - name: Habilitar y arrancar el servicio
   ansible.builtin.systemd:
@@ -90,7 +97,7 @@
   failed_when: false
   tags: [netbird-agente]
 
-# clave de configuracion viaja como argumento de un comando de root
+# La clave de configuracion viaja como argumento de un comando de root
 - name: Leer la clave de configuracion generada en nb01
   ansible.builtin.slurp:
     src: "{{ netbird_clave_archivo }}"
@@ -118,16 +125,12 @@
   block:
     - name: Registrar el servidor con la clave de configuracion
       ansible.builtin.command:
-        argv:
-          - timeout
-          - "180"
-          - netbird
-          - up
-          - --management-url
-          - "{{ netbird_url }}"
-          - --setup-key
-          - "{{ netbird_clave_leida.content | b64decode | trim }}"
+        argv: >-
+          {{ ['timeout', '180', 'netbird', 'up', '--management-url', netbird_url, '--setup-key',
+          (netbird_clave_leida.content | b64decode | trim)]
+          + (['--disable-dns'] if netbird_agente_deshabilitar_dns | bool else []) }}
       no_log: true
+
   rescue:
     - name: Reiniciar el agente
       ansible.builtin.systemd:

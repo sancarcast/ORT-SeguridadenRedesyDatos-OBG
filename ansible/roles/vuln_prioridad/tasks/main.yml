@@ -1,0 +1,255 @@
+---
+# ====================
+#  Rol vuln_prioridad
+# ====================
+
+- name: Comprobar los datos que el rol necesita
+  ansible.builtin.assert:
+    that:
+      - vuln_lector_password | length >= 16
+    fail_msg: >-
+      Falta el secreto vuln_lector_password en inventory/host_vars/wazuh01 (Vault, 16 caracteres o mas).
+  tags: [vuln]
+
+#  Usuario de solo lectura en el indexador
+- name: Leer la contrasena de admin del indexador
+  ansible.builtin.shell:
+    cmd: |
+      tar -O -xf {{ vuln_wazuh_install_dir }}/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt \
+        | grep -A1 "indexer_username: 'admin'" | tail -n1 \
+        | sed -E "s/.*indexer_password: '([^']*)'.*/\1/"
+  register: vuln_admin_pw
+  changed_when: false
+  no_log: true
+  tags: [vuln, vuln-usuario]
+
+- name: Comprobar que se leyo la contrasena de admin
+  ansible.builtin.assert:
+    that:
+      - vuln_admin_pw.stdout | trim | length >= 8
+    fail_msg: >-
+      No se pudo leer la contrasena de admin de {{ vuln_wazuh_install_dir }}/wazuh-install-files.tar
+      (vuln_wazuh_install_dir).
+  tags: [vuln, vuln-usuario]
+
+# El rol solo lee los indices de vulnerabilidades
+- name: Crear el rol de solo lectura en el indexador
+  ansible.builtin.uri:
+    url: "{{ vuln_indexador_url }}/_plugins/_security/api/roles/{{ vuln_indexador_rol }}"
+    method: PUT
+    user: admin
+    password: "{{ vuln_admin_pw.stdout | trim }}"
+    force_basic_auth: true
+    validate_certs: false
+    body_format: json
+    body:
+      cluster_permissions: ["cluster_composite_ops_ro"]
+      index_permissions:
+        - index_patterns: ["{{ vuln_indexador_indice }}"]
+          allowed_actions: ["read"]
+    status_code: [200, 201]
+  register: vuln_rol
+  changed_when: vuln_rol.status == 201
+  no_log: true
+  tags: [vuln, vuln-usuario]
+
+- name: Crear el usuario de solo lectura en el indexador
+  ansible.builtin.uri:
+    url: "{{ vuln_indexador_url }}/_plugins/_security/api/internalusers/{{ vuln_indexador_usuario }}"
+    method: PUT
+    user: admin
+    password: "{{ vuln_admin_pw.stdout | trim }}"
+    force_basic_auth: true
+    validate_certs: false
+    body_format: json
+    body:
+      password: "{{ vuln_lector_password }}"
+      backend_roles: []
+      description: "Lector de vulnerabilidades para vuln-prioridad (ADR-025)"
+    status_code: [200, 201]
+  register: vuln_usuario
+  changed_when: vuln_usuario.status == 201
+  no_log: true
+  tags: [vuln, vuln-usuario]
+
+- name: Asignar el rol al usuario
+  ansible.builtin.uri:
+    url: "{{ vuln_indexador_url }}/_plugins/_security/api/rolesmapping/{{ vuln_indexador_rol }}"
+    method: PUT
+    user: admin
+    password: "{{ vuln_admin_pw.stdout | trim }}"
+    force_basic_auth: true
+    validate_certs: false
+    body_format: json
+    body:
+      users: ["{{ vuln_indexador_usuario }}"]
+    status_code: [200, 201]
+  register: vuln_mapeo
+  changed_when: vuln_mapeo.status == 201
+  no_log: true
+  tags: [vuln, vuln-usuario]
+
+- name: Comprobar que el usuario nuevo lee los hallazgos
+  ansible.builtin.uri:
+    url: "{{ vuln_indexador_url }}/{{ vuln_indexador_indice }}/_count"
+    user: "{{ vuln_indexador_usuario }}"
+    password: "{{ vuln_lector_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    return_content: true
+  register: vuln_lectura
+  no_log: true
+  tags: [vuln, vuln-usuario, verificacion]
+
+- name: Mostrar cuantos hallazgos ve el usuario de solo lectura
+  ansible.builtin.debug:
+    msg: "{{ vuln_indexador_usuario }} lee {{ vuln_lectura.json.count }} hallazgos de {{ vuln_indexador_indice }}"
+  tags: [vuln, vuln-usuario, verificacion]
+
+ 
+#  Herramienta, configuracion y temporizador
+- name: Crear el usuario del sistema
+  ansible.builtin.user:
+    name: "{{ vuln_usuario_sistema }}"
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+    comment: "vuln-prioridad (ADR-025)"
+  tags: [vuln]
+
+- name: Crear las carpetas
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ vuln_usuario_sistema }}"
+    mode: "0750"
+  loop:
+    - { path: "{{ vuln_dir_config }}", owner: root }
+    - { path: "{{ vuln_dir_datos }}", owner: "{{ vuln_usuario_sistema }}" }
+    - { path: "{{ vuln_dir_datos }}/cache", owner: "{{ vuln_usuario_sistema }}" }
+    - { path: "{{ vuln_dir_datos }}/reportes", owner: "{{ vuln_usuario_sistema }}" }
+  loop_control:
+    label: "{{ item.path }}"
+  tags: [vuln]
+
+- name: Desplegar la herramienta
+  ansible.builtin.copy:
+    src: vuln-prioridad
+    dest: /usr/local/bin/vuln-prioridad
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [vuln]
+
+- name: Copiar el certificado de la CA del indexador
+  ansible.builtin.copy:
+    src: "{{ vuln_indexador_ca_origen }}"
+    dest: "{{ vuln_dir_config }}/wazuh-ca.pem"
+    remote_src: true
+    owner: root
+    group: "{{ vuln_usuario_sistema }}"
+    mode: "0644"
+  tags: [vuln]
+
+- name: Guardar la clave del usuario de solo lectura
+  ansible.builtin.copy:
+    content: "{{ vuln_lector_password }}\n"
+    dest: "{{ vuln_dir_config }}/indexador.clave"
+    owner: root
+    group: "{{ vuln_usuario_sistema }}"
+    mode: "0640"
+  no_log: true
+  tags: [vuln]
+
+# Correo
+
+- name: Comprobar los datos del correo
+  ansible.builtin.assert:
+    that:
+      - vuln_correo_usuario | length > 0
+      - vuln_correo_para | length > 0
+      - vuln_correo_clave | default('') | length >= 8
+    fail_msg: >-
+      Con vuln_correo_activo hace falta vuln_correo_usuario, vuln_correo_para (lista) y el secreto
+      vuln_correo_clave (la contrasena de aplicacion) en inventory/host_vars/wazuh01.
+  when: vuln_correo_activo | bool
+  tags: [vuln, vuln-correo]
+
+- name: Comprobar que wazuh01 llega al servidor de correo
+  ansible.builtin.wait_for:
+    host: "{{ vuln_correo_servidor }}"
+    port: "{{ vuln_correo_puerto | int }}"
+    timeout: 10
+  when: vuln_correo_activo | bool
+  tags: [vuln, vuln-correo, verificacion]
+
+- name: Guardar la clave del correo
+  ansible.builtin.copy:
+    content: "{{ vuln_correo_clave }}\n"
+    dest: "{{ vuln_dir_config }}/correo.clave"
+    owner: root
+    group: "{{ vuln_usuario_sistema }}"
+    mode: "0640"
+  when: vuln_correo_activo | bool
+  no_log: true
+  tags: [vuln, vuln-correo]
+
+- name: Quitar la clave del correo si el correo esta desactivado
+  ansible.builtin.file:
+    path: "{{ vuln_dir_config }}/correo.clave"
+    state: absent
+  when: not (vuln_correo_activo | bool)
+  tags: [vuln, vuln-correo]
+
+- name: Desplegar la configuracion
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ vuln_dir_config }}/config.json"
+    owner: root
+    group: "{{ vuln_usuario_sistema }}"
+    mode: "0640"
+  tags: [vuln]
+
+- name: Desplegar el servicio y el temporizador del reporte semanal
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - vuln-prioridad.service
+    - vuln-prioridad.timer
+  register: vuln_systemd
+  tags: [vuln]
+
+- name: Recargar systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: vuln_systemd is changed
+  tags: [vuln]
+
+- name: Habilitar el temporizador
+  ansible.builtin.systemd:
+    name: vuln-prioridad.timer
+    enabled: true
+    state: started
+  tags: [vuln]
+
+ 
+# Primer reporte
+ 
+
+- name: Generar el primer reporte
+  ansible.builtin.command:
+    argv: [runuser, -u, "{{ vuln_usuario_sistema }}", --, /usr/local/bin/vuln-prioridad, semanal, --top, "10"]
+  register: vuln_primero
+  failed_when: false
+  changed_when: vuln_primero.rc == 0
+  tags: [vuln, verificacion]
+
+- name: Resultado del primer reporte
+  ansible.builtin.debug:
+    msg: "{{ (vuln_primero.stdout_lines | default([]))[:25] if vuln_primero.rc == 0 else ['El primer reporte no se pudo generar:'] + (vuln_primero.stderr_lines | default([])) + ['Si dice que no hay hallazgos, esperar a que los agentes envien su inventario y repetir con: sudo -u ' ~ vuln_usuario_sistema ~ ' vuln-prioridad semanal'] }}"
+  tags: [vuln, verificacion]

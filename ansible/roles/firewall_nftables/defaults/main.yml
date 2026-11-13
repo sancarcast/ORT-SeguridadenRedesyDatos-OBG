@@ -52,3 +52,6 @@ firewall_docker_subredes: []
 
 # Puertos de docker
 firewall_docker_publicados: []
+
+# true: reemplazar solo la tabla propia en lugar de vaciar todo el ruleset (hosts con NetBird u otras tablas)
+firewall_conservar_tablas: false

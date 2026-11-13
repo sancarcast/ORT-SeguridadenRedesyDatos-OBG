@@ -1,0 +1,4 @@
+---
+# wazuh01 se une a la VPN para que su interfaz solo se alcance por ahi
+netbird_agente_ip_servidor: "{{ hostvars['nb01'].ansible_host }}"
+netbird_agente_deshabilitar_dns: true

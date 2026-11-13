@@ -1,0 +1,30 @@
+---
+# Rol wazuh_ldap - cuentas nominadas de FreeIPA para entrar a Wazuh
+
+wazuh_ldap_servidor: "ipa01.{{ ipa_dominio }}"
+wazuh_ldap_puerto: 636
+wazuh_ldap_base: "{{ 'dc=' ~ (ipa_dominio.split('.') | join(',dc=')) }}"
+wazuh_ldap_ldapi: "ldapi://%2Fvar%2Frun%2Fslapd-{{ ipa_realm | replace('.', '-') }}.socket"
+wazuh_ldap_cuenta_uid: wazuh
+wazuh_ldap_cuenta: "uid={{ wazuh_ldap_cuenta_uid }},cn=sysaccounts,cn=etc,{{ wazuh_ldap_base }}"
+wazuh_ldap_usuarios: "cn=users,cn=accounts,{{ wazuh_ldap_base }}"
+wazuh_ldap_grupos: "cn=groups,cn=accounts,{{ wazuh_ldap_base }}"
+wazuh_ldap_ca: /etc/ipa/ca.crt
+wazuh_ldap_ca_indexador: /etc/wazuh-indexer/certs/ipa-ca.pem
+
+# Quien puede entrar a la interfaz de Wazuh
+wazuh_ldap_grupo_acceso: grp-op-soc
+wazuh_ldap_grupo_acceso_dn: "cn={{ wazuh_ldap_grupo_acceso }},{{ wazuh_ldap_grupos }}"
+wazuh_ldap_rol: soc_operador
+
+# borrar despues
+wazuh_ldap_volver_atras: true
+
+wazuh_indexer_url: "https://127.0.0.1:9200"
+wazuh_indexer_seguridad_dir: /etc/wazuh-indexer/opensearch-security
+wazuh_indexer_certs_dir: /etc/wazuh-indexer/certs
+wazuh_ldap_install_dir: "{{ wazuh_install_dir | default('/root') }}"
+
+# Verificacion
+wazuh_ldap_prueba_entra: { usuario: op.soc, password: "{{ hostvars['ipa01'].ipa_pwd_op_soc }}" }
+wazuh_ldap_prueba_no_entra: { usuario: adm.infra, password: "{{ hostvars['ipa01'].ipa_pwd_adm_infra }}" }

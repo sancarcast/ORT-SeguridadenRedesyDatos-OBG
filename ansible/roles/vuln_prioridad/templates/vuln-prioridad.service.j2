@@ -1,0 +1,16 @@
+# Gestionado por Ansible (rol vuln_prioridad)
+[Unit]
+Description=Reporte de vulnerabilidades priorizado (Wazuh, KEV y EPSS)
+After=network-online.target wazuh-indexer.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={{ vuln_usuario_sistema }}
+Group={{ vuln_usuario_sistema }}
+ExecStart=/usr/local/bin/vuln-prioridad semanal
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths={{ vuln_dir_datos }}

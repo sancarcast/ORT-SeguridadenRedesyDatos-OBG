@@ -1,0 +1,12 @@
+---
+# ================================================
+#  Acceso a Wazuh: cuentas nominadas de FreeIPA
+# ================================================
+
+- name: Acceso a Wazuh con cuentas nominadas
+  hosts: wazuh01
+  become: true
+
+  roles:
+    - role: wazuh_ldap
+      tags: [wazuh-ldap]

@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+import argparse
+import json
+import sys
+
+import yaml
+
+DOMINIO_AUTHC = "ldap_auth_domain"
+DOMINIO_AUTHZ = "ldap_roles"
+
+
+def conexion(p):
+    return {
+        "enable_ssl": True,
+        "enable_start_tls": False,
+        "enable_ssl_client_auth": False,
+        "verify_hostnames": True,
+        "hosts": ["%s:%d" % (p["servidor"], int(p["puerto"]))],
+        "bind_dn": p["bind_dn"],
+        "password": p["bind_password"],
+        "pemtrustedcas_filepath": p["ca"],
+    }
+
+
+def construir(p, orden):
+    # Solo entran usuarios miembros del grupo
+    filtro = "(&(uid={0})(memberOf=%s))" % p["grupo_acceso_dn"]
+    authc = {
+        "description": "Cuentas nominadas de FreeIPA (solo el grupo de acceso)",
+        "http_enabled": True,
+        "transport_enabled": False,
+        "order": orden,
+        "http_authenticator": {"type": "basic", "challenge": False},
+        "authentication_backend": {"type": "ldap", "config": dict(
+            conexion(p), userbase=p["userbase"], usersearch=filtro, username_attribute="uid")},
+    }
+    # roles del usuario de FreeIPA
+    authz = {
+        "description": "Roles a partir de los grupos de FreeIPA",
+        "http_enabled": True,
+        "transport_enabled": True,
+        "authorization_backend": {"type": "ldap", "config": dict(
+            conexion(p), userbase=p["userbase"], usersearch="(uid={0})", username_attribute="uid",
+            rolebase=p["rolebase"], rolesearch="(member={0})", userroleattribute=None, userrolename="disabled",
+            rolename="cn", resolve_nested_roles=False)},
+    }
+    return authc, authz
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--archivo", required=True)
+    ap.add_argument("--quitar", action="store_true", help="quitar el login por LDAP")
+    args = ap.parse_args()
+    try:
+        with open(args.archivo, encoding="utf-8") as f:
+            original = f.read()
+        datos = yaml.safe_load(original)
+        dinamica = datos["config"]["dynamic"]
+        authc = dinamica.setdefault("authc", {}) or {}
+        dinamica["authc"] = authc
+        authz = dinamica.get("authz") or {}
+        dinamica["authz"] = authz
+    except (OSError, KeyError, TypeError, yaml.YAMLError) as e:
+        print("ERROR: no se pudo leer %s: %s" % (args.archivo, e), file=sys.stderr)
+        return 1
+
+    if args.quitar:
+        authc.pop(DOMINIO_AUTHC, None)
+        authz.pop(DOMINIO_AUTHZ, None)
+    else:
+        try:
+            p = json.load(sys.stdin)
+        except ValueError as e:
+            print("ERROR: los parametros no son JSON: %s" % e, file=sys.stderr)
+            return 1
+        existente = authc.get(DOMINIO_AUTHC, {})
+        otros = [d.get("order", 0) for k, d in authc.items() if k != DOMINIO_AUTHC and isinstance(d, dict)]
+        orden = existente.get("order", max(otros + [0]) + 1)
+        authc[DOMINIO_AUTHC], authz[DOMINIO_AUTHZ] = construir(p, orden)
+
+    nuevo = "---\n" + yaml.safe_dump(datos, sort_keys=False, default_flow_style=False, allow_unicode=True, width=1000)
+    if yaml.safe_load(nuevo) == yaml.safe_load(original):
+        print("SIN_CAMBIO")
+        return 0
+    with open(args.archivo, "w", encoding="utf-8") as f:
+        f.write(nuevo)
+    print("CAMBIO")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

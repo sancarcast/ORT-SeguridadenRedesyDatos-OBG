@@ -7,8 +7,11 @@ firewall_reglas_extra:
     origen:
       - "10.10.10.0/24"
 
-  - descripcion: "Interfaz web del SIEM"
+  - descripcion: "Interfaz web del SIEM, solo por la VPN"
     protocolo: tcp
     puertos: [443]
     origen:
-      - "10.10.10.0/24"
+      - "100.64.0.0/10"
+
+# Los hosts con NetBird conservan sus reglas al recargar el firewall
+firewall_conservar_tablas: true

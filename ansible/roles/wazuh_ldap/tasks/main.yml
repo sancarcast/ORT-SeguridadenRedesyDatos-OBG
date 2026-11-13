@@ -1,0 +1,273 @@
+---
+# ================
+#  Rol wazuh_ldap 
+# ================
+
+- name: Comprobar los datos que el rol necesita
+  ansible.builtin.assert:
+    that:
+      - hostvars['ipa01'].ipa_cuenta_wazuh_password | default('') | length >= 16
+    fail_msg: >-
+      Falta el secreto ipa_cuenta_wazuh_password en inventory/host_vars/ipa01 (Vault, 16 caracteres o mas).
+  tags: [wazuh-ldap]
+
+# Cuenta de servicio de solo lectura en FreeIPA
+- name: Comprobar si existe la cuenta de servicio de Wazuh en FreeIPA
+  ansible.builtin.command:
+    argv: [ldapsearch, -Y, EXTERNAL, -H, "{{ wazuh_ldap_ldapi }}", -b, "{{ wazuh_ldap_cuenta }}", -s, base, -LLL, dn]
+  delegate_to: ipa01
+  register: wazuh_ldap_existe
+  changed_when: false
+  failed_when: wazuh_ldap_existe.rc not in [0, 32]
+  tags: [wazuh-ldap]
+
+- name: Crear la cuenta de servicio de Wazuh en FreeIPA
+  ansible.builtin.command:
+    argv: [ldapmodify, -Y, EXTERNAL, -H, "{{ wazuh_ldap_ldapi }}"]
+    stdin: |
+      dn: {{ wazuh_ldap_cuenta }}
+      changetype: add
+      objectclass: account
+      objectclass: simplesecurityobject
+      uid: {{ wazuh_ldap_cuenta_uid }}
+      userPassword: {{ hostvars['ipa01'].ipa_cuenta_wazuh_password }}
+      passwordExpirationTime: 20380119031407Z
+      nsIdleTimeout: 0
+  delegate_to: ipa01
+  when: wazuh_ldap_existe.rc == 32
+  no_log: true
+  tags: [wazuh-ldap]
+
+ 
+# wazuh01 llega al LDAPS de FreeIPA y confia en su CA
+- name: Comprobar la conexion TLS de wazuh01 con el LDAPS de FreeIPA
+  ansible.builtin.shell:
+    cmd: >-
+      echo | timeout 15 openssl s_client -connect {{ wazuh_ldap_servidor }}:{{ wazuh_ldap_puerto }}
+      -CAfile {{ wazuh_ldap_ca }} -verify_hostname {{ wazuh_ldap_servidor }} 2>&1
+      | grep -E "Verify return code: 0 \(ok\)"
+  register: wazuh_ldap_tls
+  changed_when: false
+  failed_when: wazuh_ldap_tls.rc != 0
+  tags: [wazuh-ldap, verificacion]
+
+ 
+# Configuracion de seguridad del indexador
+- name: Leer la contrasena de la cuenta interna admin del indexador
+  ansible.builtin.shell:
+    cmd: |
+      tar -O -xf {{ wazuh_ldap_install_dir }}/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt \
+        | grep -A1 "indexer_username: 'admin'" | tail -n1 \
+        | sed -E "s/.*indexer_password: '([^']*)'.*/\1/"
+  register: wazuh_ldap_admin_pw
+  changed_when: false
+  no_log: true
+  tags: [wazuh-ldap]
+
+- name: Instalar PyYAML (lo usa el ayudante de configuracion)
+  ansible.builtin.apt:
+    name: python3-yaml
+    state: present
+  tags: [wazuh-ldap]
+
+- name: Guardar la configuracion de seguridad original
+  ansible.builtin.copy:
+    src: "{{ wazuh_indexer_seguridad_dir }}/config.yml"
+    dest: "{{ wazuh_indexer_seguridad_dir }}/config.yml.antes-ldap"
+    remote_src: true
+    force: false
+    mode: preserve
+  tags: [wazuh-ldap]
+
+# Copiar CA de FreeIPA al indexador
+- name: Copiar la CA de FreeIPA a la carpeta de certificados del indexador
+  ansible.builtin.copy:
+    src: "{{ wazuh_ldap_ca }}"
+    dest: "{{ wazuh_ldap_ca_indexador }}"
+    remote_src: true
+    owner: wazuh-indexer
+    group: wazuh-indexer
+    mode: "0400"
+  tags: [wazuh-ldap]
+
+- name: Desplegar el ayudante de configuracion
+  ansible.builtin.copy:
+    src: wazuh-ldap-config
+    dest: /usr/local/sbin/wazuh-ldap-config
+    owner: root
+    group: root
+    mode: "0750"
+  tags: [wazuh-ldap]
+
+- name: Agregar el login por LDAP al config.yml
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/wazuh-ldap-config, --archivo, "{{ wazuh_indexer_seguridad_dir }}/config.yml"]
+    stdin: "{{ wazuh_ldap_parametros | to_json }}"
+  vars:
+    wazuh_ldap_parametros:
+      servidor: "{{ wazuh_ldap_servidor }}"
+      puerto: "{{ wazuh_ldap_puerto }}"
+      bind_dn: "{{ wazuh_ldap_cuenta }}"
+      bind_password: "{{ hostvars['ipa01'].ipa_cuenta_wazuh_password }}"
+      ca: "{{ wazuh_ldap_ca_indexador }}"
+      userbase: "{{ wazuh_ldap_usuarios }}"
+      rolebase: "{{ wazuh_ldap_grupos }}"
+      grupo_acceso_dn: "{{ wazuh_ldap_grupo_acceso_dn }}"
+  register: wazuh_ldap_edicion
+  changed_when: wazuh_ldap_edicion.stdout | trim == 'CAMBIO'
+  no_log: true
+  tags: [wazuh-ldap]
+
+ 
+# Cargar la configuracion, asignar el rol y verificar
+- name: Aplicar y verificar el acceso por LDAP
+  tags: [wazuh-ldap]
+  block:
+    - name: Cargar la configuracion de seguridad en el indexador
+      ansible.builtin.command:
+        argv:
+          - /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh
+          - -f
+          - "{{ wazuh_indexer_seguridad_dir }}/config.yml"
+          - -t
+          - config
+          - -icl
+          - -nhnv
+          - -cacert
+          - "{{ wazuh_indexer_certs_dir }}/root-ca.pem"
+          - -cert
+          - "{{ wazuh_indexer_certs_dir }}/admin.pem"
+          - -key
+          - "{{ wazuh_indexer_certs_dir }}/admin-key.pem"
+          - -h
+          - 127.0.0.1
+      environment:
+        JAVA_HOME: /usr/share/wazuh-indexer/jdk
+      register: wazuh_ldap_securityadmin
+      changed_when: wazuh_ldap_edicion is changed
+
+    # Rol propio con permiso all_access
+    - name: Crear el rol del SOC en el indexador
+      ansible.builtin.uri:
+        url: "{{ wazuh_indexer_url }}/_plugins/_security/api/roles/{{ wazuh_ldap_rol }}"
+        method: PUT
+        user: admin
+        password: "{{ wazuh_ldap_admin_pw.stdout | trim }}"
+        force_basic_auth: true
+        validate_certs: false
+        body_format: json
+        body:
+          cluster_permissions: ["*"]
+          index_permissions:
+            - index_patterns: ["*"]
+              allowed_actions: ["*"]
+          tenant_permissions:
+            - tenant_patterns: ["*"]
+              allowed_actions: ["kibana_all_write"]
+        status_code: [200, 201]
+      register: wazuh_ldap_rol_creado
+      changed_when: wazuh_ldap_rol_creado.status == 201
+
+    - name: Asignar el grupo de FreeIPA al rol del SOC
+      ansible.builtin.uri:
+        url: "{{ wazuh_indexer_url }}/_plugins/_security/api/rolesmapping/{{ wazuh_ldap_rol }}"
+        method: PUT
+        user: admin
+        password: "{{ wazuh_ldap_admin_pw.stdout | trim }}"
+        force_basic_auth: true
+        validate_certs: false
+        body_format: json
+        body:
+          backend_roles: ["{{ wazuh_ldap_grupo_acceso }}"]
+          users: []
+          hosts: []
+        status_code: [200, 201]
+      register: wazuh_ldap_asignacion
+      changed_when: wazuh_ldap_asignacion.status == 201
+
+    - name: Comprobar que entra la cuenta del grupo de acceso
+      ansible.builtin.uri:
+        url: "{{ wazuh_indexer_url }}/_plugins/_security/authinfo"
+        user: "{{ wazuh_ldap_prueba_entra.usuario }}"
+        password: "{{ wazuh_ldap_prueba_entra.password }}"
+        force_basic_auth: true
+        validate_certs: false
+        return_content: true
+      register: wazuh_ldap_entra
+      until: wazuh_ldap_entra.status | default(0) == 200
+      retries: 6
+      delay: 5
+
+    - name: Comprobar que el usuario entra con su grupo y con el rol
+      ansible.builtin.assert:
+        that:
+          - wazuh_ldap_grupo_acceso in wazuh_ldap_entra.json.backend_roles
+          - wazuh_ldap_rol in wazuh_ldap_entra.json.roles
+        fail_msg: >-
+          {{ wazuh_ldap_prueba_entra.usuario }} entro, pero con los grupos {{ wazuh_ldap_entra.json.backend_roles | default([]) }}
+          y los roles {{ wazuh_ldap_entra.json.roles | default([]) }}.
+
+    - name: Comprobar que no entra una cuenta de FreeIPA fuera del grupo
+      ansible.builtin.uri:
+        url: "{{ wazuh_indexer_url }}/_plugins/_security/authinfo"
+        user: "{{ wazuh_ldap_prueba_no_entra.usuario }}"
+        password: "{{ wazuh_ldap_prueba_no_entra.password }}"
+        force_basic_auth: true
+        validate_certs: false
+        status_code: [401]
+
+    - name: Comprobar que la cuenta interna admin sigue entrando (acceso de emergencia)
+      ansible.builtin.uri:
+        url: "{{ wazuh_indexer_url }}/_plugins/_security/authinfo"
+        user: admin
+        password: "{{ wazuh_ldap_admin_pw.stdout | trim }}"
+        force_basic_auth: true
+        validate_certs: false
+        status_code: [200]
+
+  rescue:
+    - name: Restaurar el config.yml original
+      when: wazuh_ldap_volver_atras | bool
+      ansible.builtin.copy:
+        src: "{{ wazuh_indexer_seguridad_dir }}/config.yml.antes-ldap"
+        dest: "{{ wazuh_indexer_seguridad_dir }}/config.yml"
+        remote_src: true
+        mode: preserve
+
+    - name: Cargar la configuracion original en el indexador
+      when: wazuh_ldap_volver_atras | bool
+      ansible.builtin.command:
+        argv:
+          - /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh
+          - -f
+          - "{{ wazuh_indexer_seguridad_dir }}/config.yml"
+          - -t
+          - config
+          - -icl
+          - -nhnv
+          - -cacert
+          - "{{ wazuh_indexer_certs_dir }}/root-ca.pem"
+          - -cert
+          - "{{ wazuh_indexer_certs_dir }}/admin.pem"
+          - -key
+          - "{{ wazuh_indexer_certs_dir }}/admin-key.pem"
+          - -h
+          - 127.0.0.1
+      environment:
+        JAVA_HOME: /usr/share/wazuh-indexer/jdk
+
+    - name: Informar que se volvio a la configuracion original
+      ansible.builtin.fail:
+        msg: >-
+          El acceso por LDAP no quedo funcionando.
+          {{ 'Se volvio a la configuracion original (la cuenta admin sigue entrando).' if wazuh_ldap_volver_atras | bool
+          else 'No se restauro nada (wazuh_ldap_volver_atras: false): la configuracion quedo como esta.' }}
+          El paso que fallo fue: {{ ansible_failed_task.name | default('desconocido') }}.
+          Detalle: {{ ansible_failed_result.msg | default('sin detalle') }}
+
+- name: Resultado
+  ansible.builtin.debug:
+    msg: >-
+      Wazuh acepta cuentas de FreeIPA: entra {{ wazuh_ldap_prueba_entra.usuario }} (grupo {{ wazuh_ldap_grupo_acceso }}),
+      no entra {{ wazuh_ldap_prueba_no_entra.usuario }}, y la cuenta interna admin queda como acceso de emergencia.
+  tags: [wazuh-ldap, verificacion]

@@ -2,8 +2,9 @@
 #
 # Ruleset de nftables - gestionado por Ansible (rol firewall_nftables)
 
-{% if firewall_docker %}
-# Host con Docker no se vacia todo el ruleset para evitar borrar las tablas de Docker
+{% if firewall_docker or firewall_conservar_tablas | default(false) %}
+# Host con Docker, o con tablas de otros programas (NetBird), no se vacia todo el ruleset:
+# solo se reemplaza la tabla propia
 table inet filter
 delete table inet filter
 {% else %}
