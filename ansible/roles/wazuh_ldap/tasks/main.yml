@@ -1,7 +1,7 @@
 ---
-# ================
-#  Rol wazuh_ldap 
-# ================
+# ==================
+#  Rol wazuh_ldap
+# ==================
 
 - name: Comprobar los datos que el rol necesita
   ansible.builtin.assert:
@@ -12,6 +12,7 @@
   tags: [wazuh-ldap]
 
 # Cuenta de servicio de solo lectura en FreeIPA
+
 - name: Comprobar si existe la cuenta de servicio de Wazuh en FreeIPA
   ansible.builtin.command:
     argv: [ldapsearch, -Y, EXTERNAL, -H, "{{ wazuh_ldap_ldapi }}", -b, "{{ wazuh_ldap_cuenta }}", -s, base, -LLL, dn]
@@ -38,7 +39,6 @@
   no_log: true
   tags: [wazuh-ldap]
 
- 
 # wazuh01 llega al LDAPS de FreeIPA y confia en su CA
 - name: Comprobar la conexion TLS de wazuh01 con el LDAPS de FreeIPA
   ansible.builtin.shell:
@@ -51,7 +51,6 @@
   failed_when: wazuh_ldap_tls.rc != 0
   tags: [wazuh-ldap, verificacion]
 
- 
 # Configuracion de seguridad del indexador
 - name: Leer la contrasena de la cuenta interna admin del indexador
   ansible.builtin.shell:
@@ -62,6 +61,37 @@
   register: wazuh_ldap_admin_pw
   changed_when: false
   no_log: true
+  tags: [wazuh-ldap]
+
+# Anti cache
+- name: Ajustar la cache de autenticacion del indexador
+  ansible.builtin.lineinfile:
+    path: /etc/wazuh-indexer/opensearch.yml
+    regexp: '^plugins\.security\.cache\.ttl_minutes:'
+    line: "plugins.security.cache.ttl_minutes: {{ wazuh_ldap_cache_minutos }}"
+  register: wazuh_ldap_cache
+  tags: [wazuh-ldap]
+
+- name: Reiniciar el indexador para aplicar la cache
+  ansible.builtin.systemd:
+    name: wazuh-indexer
+    state: restarted
+  when: wazuh_ldap_cache is changed
+  tags: [wazuh-ldap]
+
+- name: Esperar a que el indexador vuelva a estar sano
+  ansible.builtin.uri:
+    url: "{{ wazuh_indexer_url }}/_cluster/health"
+    user: admin
+    password: "{{ wazuh_ldap_admin_pw.stdout | trim }}"
+    force_basic_auth: true
+    validate_certs: false
+    return_content: true
+  register: wazuh_ldap_salud
+  until: wazuh_ldap_salud.status | default(0) == 200 and (wazuh_ldap_salud.json.status | default('red')) in ['green', 'yellow']
+  retries: 24
+  delay: 10
+  when: wazuh_ldap_cache is changed
   tags: [wazuh-ldap]
 
 - name: Instalar PyYAML (lo usa el ayudante de configuracion)
@@ -79,7 +109,7 @@
     mode: preserve
   tags: [wazuh-ldap]
 
-# Copiar CA de FreeIPA al indexador
+# Copia de CA FreeIPA al indexador
 - name: Copiar la CA de FreeIPA a la carpeta de certificados del indexador
   ansible.builtin.copy:
     src: "{{ wazuh_ldap_ca }}"
@@ -117,8 +147,7 @@
   changed_when: wazuh_ldap_edicion.stdout | trim == 'CAMBIO'
   no_log: true
   tags: [wazuh-ldap]
-
- 
+  
 # Cargar la configuracion, asignar el rol y verificar
 - name: Aplicar y verificar el acceso por LDAP
   tags: [wazuh-ldap]

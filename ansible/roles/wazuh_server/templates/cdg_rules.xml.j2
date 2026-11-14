@@ -45,7 +45,6 @@
     <group>authentication_success,</group>
   </rule>
 
-  <!-- Las cuentas de maquina (host/...) renuevan sus tickets con keytab todo el tiempo: ruido -->
   <rule id="100204" level="0">
     <if_sid>100201</if_sid>
     <user>^host/</user>
@@ -70,12 +69,6 @@
 
 <group name="cdg,firewall,nftables,">
 
-  <!--
-    Los descartes llegan con programa kernel y los decodifica el decodificador
-    kernel de Wazuh (campos srcip, dstip, puertos y protocolo). La regla 4100 los
-    agrupa con nivel 0; esta los identifica por el prefijo del registro y los sube a 3
-    para que lleguen al dashboard. Se afinara por frecuencia en la semana 8.
-  -->
   <rule id="100300" level="3">
     <if_sid>4100</if_sid>
     <match>nft-</match>
@@ -86,7 +79,7 @@
 </group>
 
 <!--
-  Casos de uso
+  Casos de uso de correlacion
 -->
 
 <group name="cdg,correlacion,authentication,">
@@ -94,7 +87,7 @@
   <!--
     Caso de uso 1: ataque de credenciales entre servicios
   -->
-  <rule id="100400" level="10" frequency="5" timeframe="120">
+  <rule id="100400" level="10" frequency="{{ wazuh_fb_cruzada_intentos }}" timeframe="{{ wazuh_fb_cruzada_ventana }}">
     <if_matched_group>authentication_failed</if_matched_group>
     <same_source_ip />
     <description>Ataque de credenciales: 5 o mas fallos de autenticacion desde $(srcip) en 2 minutos entre sshd, Keycloak y Kerberos</description>
@@ -132,9 +125,50 @@
 {% endif %}
 
   <!--
+    Uso de sudo
+  -->
+  <rule id="100432" level="{{ wazuh_sudo_nivel_no_autorizado }}">
+    <if_group>sudo</if_group>
+    <match>NOT in sudoers|command not allowed</match>
+    <description>sudo NO AUTORIZADO: $(srcuser) intento usar sudo sin tener permiso ($(command))</description>
+    <mitre>
+      <id>T1548.003</id>
+    </mitre>
+    <group>sudo_uso,sudo_no_autorizado,</group>
+  </rule>
+
+  <rule id="100431" level="{{ wazuh_sudo_nivel_fallido }}">
+    <if_group>sudo</if_group>
+    <match>incorrect password attempt</match>
+    <description>sudo con CONTRASENA INCORRECTA: $(srcuser) ($(command))</description>
+    <mitre>
+      <id>T1548.003</id>
+    </mitre>
+    <group>sudo_uso,sudo_fallido,</group>
+  </rule>
+{% if wazuh_sudo_cuentas_automatizacion | length > 0 %}
+
+  <rule id="100433" level="{{ wazuh_sudo_nivel_automatizacion }}">
+    <if_group>sudo</if_group>
+    <regex>{% for c in wazuh_sudo_cuentas_automatizacion %}^{{ c }} : TTY={% if not loop.last %}|{% endif %}{% endfor %}</regex>
+    <match>COMMAND=</match>
+    <description>sudo de la cuenta de automatizacion $(srcuser): $(command)</description>
+    <group>sudo_uso,sudo_automatizacion,</group>
+  </rule>
+{% endif %}
+
+  <rule id="100430" level="{{ wazuh_sudo_nivel_exito }}">
+    <if_group>sudo</if_group>
+    <match>COMMAND=</match>
+    <regex type="pcre2">^{% if wazuh_sudo_cuentas_automatizacion | length > 0 %}(?!(?:{{ wazuh_sudo_cuentas_automatizacion | join('|') }}) : ){% endif %}\S+ : TTY=</regex>
+    <description>sudo EXITOSO: $(srcuser) ejecuto como $(dstuser): $(command)</description>
+    <group>sudo_uso,sudo_exitoso,</group>
+  </rule>
+
+  <!--
     Disparador de la respuesta activa nft-bloquear
   -->
-  <rule id="100420" level="10" frequency="5" timeframe="120">
+  <rule id="100420" level="10" frequency="{{ wazuh_fb_keycloak_intentos }}" timeframe="{{ wazuh_fb_keycloak_ventana }}">
     <if_matched_sid>100102</if_matched_sid>
     <same_source_ip />
     <description>Fuerza bruta contra el inicio de sesion de Keycloak: 5 fallos desde $(srcip) en 2 minutos</description>

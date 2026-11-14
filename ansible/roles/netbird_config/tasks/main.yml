@@ -1,7 +1,7 @@
 ---
-# =============================================================
+# ======================================================
 #  Rol netbird_config - NetBird configurado por su API
-# =============================================================
+# ======================================================
 
 - name: Comprobar los datos que el rol necesita
   ansible.builtin.assert:
@@ -51,7 +51,7 @@
     mode: "0600"
   tags: [netbird-config]
 
-#  Aplicar config
+# Aplicar
 - name: Aplicar la configuracion de NetBird
   ansible.builtin.command:
     cmd: "/usr/local/sbin/netbird-reconciliar aplicar --deseado {{ netbird_config_dir }}/deseado.json --secretos-stdin"
@@ -78,7 +78,7 @@
     netbird_res: "{{ netbird_aplicar.stdout | default('{}', true) | from_json }}"
   tags: [netbird-config]
 
-#  Cuenta unica
+# Cuenta unica
 - name: Ubicar la base de datos de NetBird
   ansible.builtin.command:
     cmd: "docker volume inspect {{ netbird_config_volumen }} --format '{% raw %}{{ .Mountpoint }}{% endraw %}'"
@@ -163,7 +163,7 @@
     success_msg: "NetBird tiene una sola cuenta: todas las personas comparten la misma red"
   tags: [netbird-config, verificacion]
 
-#  Temporizador
+# Temporizador
 - name: Desplegar el servicio y el temporizador de reconciliacion
   ansible.builtin.template:
     src: "{{ item }}.j2"
@@ -190,7 +190,7 @@
     state: started
   tags: [netbird-config]
 
-#  Verificacion
+# Verificacion
 - name: Verificar la configuracion de NetBird
   ansible.builtin.command:
     cmd: "/usr/local/sbin/netbird-reconciliar verificar --deseado {{ netbird_config_dir }}/deseado.json"
@@ -213,4 +213,92 @@
       {{ netbird_ver.pendientes | default([]) | length }}
   vars:
     netbird_ver: "{{ netbird_verificacion.stdout | default('{}', true) | from_json }}"
+  tags: [netbird-config, verificacion]
+
+#  Deshabilitar correo/contrasena
+- name: Contar las personas administradoras que entran por Keycloak
+  ansible.builtin.set_fact:
+    netbird_admins_keycloak: "{{ ((netbird_verificacion.stdout | default('{}', true) | from_json).get('detalles', {})).get('administradores', []) }}"
+  tags: [netbird-config]
+
+- name: Avisar que el inicio de sesion con correo sigue abierto
+  ansible.builtin.debug:
+    msg: >-
+      El inicio de sesion con correo sigue abierto: todavia no hay una persona administradora que entre por
+      Keycloak. Hace falta que {{ netbird_administradores | join(', ') }} entre una vez al panel; el temporizador
+      la promueve en unos minutos. Despues, volver a correr 10-vpn.yml --tags netbird-config.
+  when:
+    - not (netbird_login_local_activo | bool)
+    - netbird_admins_keycloak | length == 0
+  tags: [netbird-config]
+
+- name: Cerrar o abrir el inicio de sesion con correo
+  when: (netbird_login_local_activo | bool) or (netbird_admins_keycloak | length > 0)
+  tags: [netbird-config]
+  block:
+    - name: Ajustar localAuthDisabled en la configuracion del servidor
+      ansible.builtin.lineinfile:
+        path: "{{ netbird_config_compose_dir }}/config.yaml"
+        regexp: '^    localAuthDisabled:'
+        insertafter: '^    issuer:'
+        line: "    localAuthDisabled: true"
+        state: "{{ 'absent' if netbird_login_local_activo | bool else 'present' }}"
+      register: netbird_login_cambio
+
+    - name: Dejar o quitar la marca de login con correo cerrado
+      ansible.builtin.file:
+        path: "{{ netbird_marca_login_local }}"
+        state: "{{ 'absent' if netbird_login_local_activo | bool else 'touch' }}"
+        owner: root
+        group: root
+        mode: "0600"
+        modification_time: preserve
+        access_time: preserve
+
+    - name: Reiniciar el servidor de NetBird para aplicar el cambio
+      ansible.builtin.command:
+        cmd: docker compose up -d --force-recreate netbird-server
+        chdir: "{{ netbird_config_compose_dir }}"
+      when: netbird_login_cambio is changed
+
+    - name: Esperar a que el servidor vuelva a responder
+      ansible.builtin.uri:
+        url: "{{ netbird_config_url }}/oauth2/.well-known/openid-configuration"
+      register: netbird_login_salud
+      until: netbird_login_salud.status == 200
+      retries: 30
+      delay: 5
+      when: netbird_login_cambio is changed
+
+  rescue:
+    - name: Volver a abrir el inicio de sesion con correo
+      ansible.builtin.lineinfile:
+        path: "{{ netbird_config_compose_dir }}/config.yaml"
+        regexp: '^    localAuthDisabled:'
+        state: absent
+
+    - name: Quitar la marca
+      ansible.builtin.file:
+        path: "{{ netbird_marca_login_local }}"
+        state: absent
+
+    - name: Levantar el servidor de NetBird con la configuracion anterior
+      ansible.builtin.command:
+        cmd: docker compose up -d --force-recreate netbird-server
+        chdir: "{{ netbird_config_compose_dir }}"
+
+    - name: Informar que se volvio atras
+      ansible.builtin.fail:
+        msg: >-
+          El servidor de NetBird no respondio con el inicio de sesion con correo cerrado. Se volvio a abrir.
+          El paso que fallo fue: {{ ansible_failed_task.name | default('desconocido') }}.
+          Detalle: {{ ansible_failed_result.msg | default('sin detalle') }}
+
+- name: Resultado del inicio de sesion con correo
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'Inicio de sesion con correo: ABIERTO (netbird_login_local_activo: true).' if netbird_login_local_activo | bool else
+      ('Inicio de sesion con correo: CERRADO. Solo Keycloak. Administran: ' ~ (netbird_admins_keycloak | join(', ')) ~ '.')
+      if netbird_admins_keycloak | length > 0 else
+      'Inicio de sesion con correo: sigue ABIERTO hasta que entre una persona administradora por Keycloak.' }}
   tags: [netbird-config, verificacion]

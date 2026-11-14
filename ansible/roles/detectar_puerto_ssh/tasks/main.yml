@@ -1,0 +1,31 @@
+---
+- name: Probar si el SSH ya esta en el puerto endurecido
+  ansible.builtin.shell:
+    cmd: "timeout 4 bash -c '</dev/tcp/{{ ansible_host }}/{{ ssh_puerto_endurecido }}'"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  failed_when: false
+  register: ssh_prueba_endurecido
+
+- name: Usar el puerto endurecido
+  ansible.builtin.set_fact:
+    ansible_port: "{{ ssh_puerto_endurecido }}"
+  when: ssh_prueba_endurecido.rc == 0
+
+- name: Probar si la maquina responde por el puerto 22 (vainilla)
+  ansible.builtin.shell:
+    cmd: "timeout 4 bash -c '</dev/tcp/{{ ansible_host }}/22'"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  failed_when: false
+  register: ssh_prueba_vainilla
+  when: ssh_prueba_endurecido.rc != 0
+
+- name: Usar el puerto 22
+  ansible.builtin.set_fact:
+    ansible_port: 22
+  when:
+    - ssh_prueba_endurecido.rc != 0
+    - ssh_prueba_vainilla.rc == 0

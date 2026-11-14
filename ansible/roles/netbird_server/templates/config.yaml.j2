@@ -14,6 +14,9 @@ server:
 
   auth:
     issuer: "https://{{ netbird_nombre }}/oauth2"
+{% if netbird_marca_login.stat.exists | default(false) and not (netbird_login_local_activo | default(false) | bool) %}
+    localAuthDisabled: true
+{% endif %}
     signKeyRefreshEnabled: true
     sessionCookieEncryptionKey: "{{ netbird_cookie_key }}"
     dashboardRedirectURIs:
@@ -22,6 +25,7 @@ server:
     cliRedirectURIs:
       - "http://localhost:53000/"
 
+  # nginx corre en el host y llega al contenedor por el puerto publicado
   reverseProxy:
     trustedHTTPProxies:
       - "{{ netbird_gateway }}/32"
@@ -29,3 +33,4 @@ server:
   store:
     engine: "sqlite"
     encryptionKey: "{{ netbird_store_key }}"
+

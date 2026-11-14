@@ -22,8 +22,20 @@ firewall_reglas_extra:
     protocolo: udp
     puertos: [53]
 
-  - descripcion: "Interfaz web de FreeIPA"
+  # La interfaz web es para personas, y llegan por la VPN: solo adm.infra tiene politica de NetBird hacia ipa01.
+  - descripcion: "Interfaz web de FreeIPA, solo por la VPN"
+    protocolo: tcp
+    puertos: [443]
+    origen:
+      - "100.64.0.0/10"
+
+  # Las maquinas de la maqueta si la necesitan (enrolarse en el dominio, renovar certificados), por la red de
+  # gestion. Se listan una por una y no la red entera, para que la estacion del administrador, que tambien
+  # esta en esa red, no llegue sin pasar por la VPN.
+  - descripcion: "FreeIPA: enrolamiento y certificados de las maquinas"
     protocolo: tcp
     puertos: [80, 443]
-    origen:
-      - "10.10.10.0/24" # zona mgmt
+    origen: "{{ groups['all'] | difference(['ipa01']) | map('extract', hostvars, 'ansible_host') | list }}"
+
+# ipa01 tiene el agente de NetBird: al recargar el firewall se conservan sus reglas
+firewall_conservar_tablas: true

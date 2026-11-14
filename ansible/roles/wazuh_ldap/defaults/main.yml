@@ -10,14 +10,16 @@ wazuh_ldap_cuenta: "uid={{ wazuh_ldap_cuenta_uid }},cn=sysaccounts,cn=etc,{{ waz
 wazuh_ldap_usuarios: "cn=users,cn=accounts,{{ wazuh_ldap_base }}"
 wazuh_ldap_grupos: "cn=groups,cn=accounts,{{ wazuh_ldap_base }}"
 wazuh_ldap_ca: /etc/ipa/ca.crt
+
+# CA de Freeipa para el indexador
 wazuh_ldap_ca_indexador: /etc/wazuh-indexer/certs/ipa-ca.pem
 
-# Quien puede entrar a la interfaz de Wazuh
+# Quien puede entrar a la interfaz de Wazuh y con que rol del indexador
 wazuh_ldap_grupo_acceso: grp-op-soc
 wazuh_ldap_grupo_acceso_dn: "cn={{ wazuh_ldap_grupo_acceso }},{{ wazuh_ldap_grupos }}"
 wazuh_ldap_rol: soc_operador
 
-# borrar despues
+# true para restaurar config.yml en caso de falla
 wazuh_ldap_volver_atras: true
 
 wazuh_indexer_url: "https://127.0.0.1:9200"
@@ -25,6 +27,9 @@ wazuh_indexer_seguridad_dir: /etc/wazuh-indexer/opensearch-security
 wazuh_indexer_certs_dir: /etc/wazuh-indexer/certs
 wazuh_ldap_install_dir: "{{ wazuh_install_dir | default('/root') }}"
 
-# Verificacion
+# Cuentas con las que se verifica al terminar
 wazuh_ldap_prueba_entra: { usuario: op.soc, password: "{{ hostvars['ipa01'].ipa_pwd_op_soc }}" }
 wazuh_ldap_prueba_no_entra: { usuario: adm.infra, password: "{{ hostvars['ipa01'].ipa_pwd_adm_infra }}" }
+
+# 0 para no cachear la cuenta
+wazuh_ldap_cache_minutos: 1

@@ -223,6 +223,13 @@
     mode: "0750"
   tags: [netbird]
 
+# El rol netbird_config cierra el inicio de sesion con correo cuando ya hay un admin por keycloak
+- name: Comprobar si el inicio de sesion con correo ya se cerro
+  ansible.builtin.stat:
+    path: "{{ netbird_marca_login_local | default('/etc/netbird/automatizacion/login-local-cerrado') }}"
+  register: netbird_marca_login
+  tags: [netbird]
+
 - name: Desplegar la configuracion de NetBird
   ansible.builtin.template:
     src: "{{ item.src }}"

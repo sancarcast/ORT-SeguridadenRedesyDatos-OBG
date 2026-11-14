@@ -5,12 +5,18 @@ netbird_clave_archivo: "/etc/netbird/automatizacion/claves/{{ inventory_hostname
 
 netbird_url: "https://vpn.{{ ipa_dominio }}"
 
-# Repositorio oficial
+# Repositorio para Debian
 netbird_agente_clave_url: "https://pkgs.netbird.io/debian/public.key"
 netbird_agente_clave_huellas:
   - EFE37DF047DF7CCDF1FC54FA83F79AD029778355
   - 5FA4DC0963D58E3AF4CC687CD3763BC13139C64F
 netbird_agente_repo: "https://pkgs.netbird.io/debian"
+
+# Repositorio RPM para ipa01 (rocky)
+netbird_agente_rpm_repo: "https://pkgs.netbird.io/yum/"
+netbird_agente_rpm_clave_url: "https://pkgs.netbird.io/yum/repodata/repomd.xml.key"
+netbird_agente_rpm_clave_huellas:
+  - AA9C09AA9DEA2F58112B40DFDFFEAB2FD267A61F
 
 # Rango de la red superpuesta
 netbird_red_superpuesta: 100.64.0.0/10

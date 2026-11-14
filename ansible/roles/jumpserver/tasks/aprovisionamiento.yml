@@ -85,7 +85,7 @@
     # ---------------- maquinas ----------------
     - name: Consultar las maquinas
       ansible.builtin.uri:
-        url: "{{ jumpserver_api }}/assets/hosts/"
+        url: "{{ jumpserver_api }}/assets/hosts/?limit=500"
         headers: "{{ js_cab }}"
         ca_path: /etc/ipa/ca.crt
         return_content: true
@@ -127,6 +127,21 @@
         item not in ((js_hosts.json.results if js_hosts.json.results is defined else js_hosts.json)
         | map(attribute='name') | list)
       no_log: true
+
+    # El inventario es la fuente de verdad: una maquina que ya no esta en el inventario (por ejemplo gvm01) se borra de
+    # JumpServer y deja de aparecer en la carpeta de nadie. Se usa la lista de antes de crear las que faltaban.
+    - name: Borrar las maquinas que ya no estan en el inventario
+      ansible.builtin.uri:
+        url: "{{ jumpserver_api }}/assets/hosts/{{ item.id }}/"
+        method: DELETE
+        headers: "{{ js_cab }}"
+        status_code: [200, 204]
+        ca_path: /etc/ipa/ca.crt
+      loop: >-
+        {{ (js_hosts.json.results if js_hosts.json.results is defined else js_hosts.json)
+        | rejectattr('name', 'in', groups['all']) | list }}
+      loop_control:
+        label: "{{ item.name }}"
 
     # ---------------- grupos de usuarios y usuarios ----------------
     - name: Consultar los grupos de usuarios

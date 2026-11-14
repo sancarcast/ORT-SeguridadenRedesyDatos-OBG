@@ -1,19 +1,10 @@
 ---
-# Rol netbird_config - configuracion de NetBird por su API, sin pasos manuales
+# Rol netbird_config - configuracion de NetBird por su API
 
-# API del servidor, directo al contenedor
 netbird_config_url: "http://127.0.0.1:8081"
-
-# Donde viven los tokens y las claves que genera la automatizacion
 netbird_config_dir: /etc/netbird/automatizacion
-
-# Carpeta de docker compose del servidor
 netbird_config_compose_dir: /opt/netbird
-
-# Volumen con la base de datos de NetBird
 netbird_config_volumen: netbird_netbird_data
-
-# Dominio de la cuenta unica de NetBird
 netbird_dominio_cuenta: netbird.selfhosted
 
 # El dueño se crea al inicializar la instancia
@@ -37,17 +28,18 @@ netbird_claim_grupos: groups
 # Solo entran a NetBird las personas con alguno de estos roles de Keycloak
 netbird_grupos_permitidos: [grp-adm-infra, grp-op-soc]
 
-# Un despliegue desde cero no puede aprobar a mano a quien todavia no ingreso
+# Config grupos permitidos
 netbird_aprobacion_usuarios: false
 netbird_caducidad_dispositivos_horas: 8
 
 # Grupos propios
-netbird_grupos: [bastion, wazuh]
+netbird_grupos: [bastion, wazuh, ipa]
 
 # Clave de configuracion del bastion
 netbird_claves:
   - { nombre: bastion01, archivo: bastion01, grupos: [bastion], tipo: reusable, usos: 5, vigencia_dias: 30 }
   - { nombre: wazuh01, archivo: wazuh01, grupos: [wazuh], tipo: reusable, usos: 5, vigencia_dias: 30 }
+  - { nombre: ipa01, archivo: ipa01, grupos: [ipa], tipo: reusable, usos: 5, vigencia_dias: 30 }
 
 # Politicas por rol
 netbird_politicas:
@@ -64,6 +56,18 @@ netbird_politicas:
     descripcion: "SOC: interfaz web de Wazuh"
     reglas:
       - { nombre: web, accion: accept, protocolo: tcp, puertos: ["443"], bidireccional: false, origen: [grp-op-soc], destino: [wazuh] }
+  # FreeIPA: solo la infraestructura llega a su interfaz web. El SOC (grp-op-soc) no tiene politica hacia ipa01
+  - nombre: admins-a-ipa
+    descripcion: "Infraestructura: interfaz web de FreeIPA"
+    reglas:
+      - { nombre: web, accion: accept, protocolo: tcp, puertos: ["443"], bidireccional: false, origen: [grp-adm-infra], destino: [ipa] }
 
 # La cuenta nueva trae una politica que permite todo con todo
 netbird_politicas_eliminar: [Default]
+
+# Quienes administran NetBird desde el panel
+netbird_administradores: [grp-adm-infra]
+
+# Deshabilitar inicio con correo y password
+netbird_login_local_activo: false
+netbird_marca_login_local: "{{ netbird_config_dir }}/login-local-cerrado"

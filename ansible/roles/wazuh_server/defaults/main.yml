@@ -1,17 +1,41 @@
 ---
-# Rol wazuh_server
+# Rol wazuh_server - Wazuh
 wazuh_serie: "4.14"
 wazuh_install_url: "https://packages.wazuh.com/{{ wazuh_serie }}/wazuh-install.sh"
-
 wazuh_install_sha256: ""
-
 wazuh_install_dir: /root
 
+# aborta si el host no cumple el minimo de hardware
 wazuh_ignorar_requisitos: false
 
+# Grupos de agentes
 wazuh_grupos: "{{ ['linux-comun'] + (wazuh_grupos_extra.values() | flatten | unique | list) }}"
 
+# Segundos que dura el bloqueo de respuesta activa
 wazuh_ra_duracion: 600
 
-wazuh_ra_reglas_sesiones: [100410, 100411]
+# Reglas que cierran las sesiones del usuario en Keycloak y en NetBird
+wazuh_ra_reglas_sesiones: "{{ [100410] + ([100411] if wazuh_horario_fin_de_semana | bool else []) }}"
 wazuh_ra_sesiones_netbird: true
+
+# Franja horaria en la que el ingreso de una cuenta administrativa es una alerta
+wazuh_horario_desde: "00:00"
+wazuh_horario_hasta: "07:00"
+
+# true: tambien es alerta cualquier ingreso en sabado o domingo
+wazuh_horario_fin_de_semana: false
+wazuh_horario_cuentas:
+  - adm.infra
+
+# Cantidad de fallos de autenticacion desde un mismo origen y ventana en segundos
+wazuh_fb_cruzada_intentos: 5
+wazuh_fb_cruzada_ventana: 120
+wazuh_fb_keycloak_intentos: 5
+wazuh_fb_keycloak_ventana: 120
+
+# Alertas por uso de sudo
+wazuh_sudo_nivel_exito: 7
+wazuh_sudo_nivel_fallido: 9
+wazuh_sudo_nivel_no_autorizado: 10
+wazuh_sudo_nivel_automatizacion: 3
+wazuh_sudo_cuentas_automatizacion: [vagrant]

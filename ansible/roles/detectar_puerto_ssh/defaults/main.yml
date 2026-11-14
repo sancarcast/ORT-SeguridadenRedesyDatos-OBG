@@ -1,0 +1,3 @@
+---
+# Rol detectar_puerto_ssh
+ssh_puerto_endurecido: 7664

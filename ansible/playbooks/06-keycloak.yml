@@ -13,3 +13,11 @@
       tags: [keycloak]
     - role: keycloak_realm
       tags: [keycloak-realm]
+
+# Respuestas activas de Wazuh (necesitan Keycloak ya desplegado)
+- name: Wazuh, script de respuesta activa en todos los hosts
+  hosts: all
+  become: true
+  roles:
+    - role: wazuh_ra
+      tags: [wazuh-ra]

@@ -1,78 +1,158 @@
 ---
-# ====================
-#  Rol netbird_agente
-# ====================
+# ==============================
+#  Rol netbird_agente - tareas
+# ==============================
 
-- name: Instalar los requisitos
-  ansible.builtin.apt:
-    name: [gnupg, ca-certificates, curl]
-    state: present
-    lock_timeout: 300
+#  Instalacion segun la familia del sistema
+- name: Instalar el cliente de NetBird (Debian)
+  when: ansible_os_family == 'Debian'
   tags: [netbird-agente, paquetes]
+  block:
+    - name: Instalar los requisitos
+      ansible.builtin.apt:
+        name: [gnupg, ca-certificates, curl]
+        state: present
+        lock_timeout: 300
+      tags: [netbird-agente, paquetes]
 
-- name: Confiar en la CA de FreeIPA
-  ansible.builtin.copy:
-    src: /etc/ipa/ca.crt
-    dest: /usr/local/share/ca-certificates/ipa-ca.crt
-    remote_src: true
-    owner: root
-    group: root
-    mode: "0644"
-  register: netbird_agente_ca
-  tags: [netbird-agente, paquetes]
+    # Confiar en CA FreeIPA
+    - name: Confiar en la CA de FreeIPA
+      ansible.builtin.copy:
+        src: /etc/ipa/ca.crt
+        dest: /usr/local/share/ca-certificates/ipa-ca.crt
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+      register: netbird_agente_ca
+      tags: [netbird-agente, paquetes]
 
-- name: Actualizar el almacen de certificados
-  ansible.builtin.command:
-    cmd: update-ca-certificates
-  when: netbird_agente_ca.changed
-  tags: [netbird-agente, paquetes]
+    - name: Actualizar el almacen de certificados
+      ansible.builtin.command:
+        cmd: update-ca-certificates
+      when: netbird_agente_ca.changed
+      tags: [netbird-agente, paquetes]
 
-- name: Descargar la clave del repositorio
-  ansible.builtin.get_url:
-    url: "{{ netbird_agente_clave_url }}"
-    dest: /etc/apt/keyrings/netbird.asc
-    owner: root
-    group: root
-    mode: "0644"
-  tags: [netbird-agente, paquetes]
+    - name: Descargar la clave del repositorio
+      ansible.builtin.get_url:
+        url: "{{ netbird_agente_clave_url }}"
+        dest: /etc/apt/keyrings/netbird.asc
+        owner: root
+        group: root
+        mode: "0644"
+      tags: [netbird-agente, paquetes]
 
-- name: Leer la huella de la clave
-  ansible.builtin.shell:
-    cmd: "gpg --show-keys --with-colons /etc/apt/keyrings/netbird.asc | awk -F: '/^fpr:/ {print $10}'"
-  register: netbird_agente_huellas
-  changed_when: false
-  tags: [netbird-agente, paquetes]
+    - name: Leer la huella de la clave
+      ansible.builtin.shell:
+        cmd: "gpg --show-keys --with-colons /etc/apt/keyrings/netbird.asc | awk -F: '/^fpr:/ {print $10}'"
+      register: netbird_agente_huellas
+      changed_when: false
+      tags: [netbird-agente, paquetes]
 
-- name: Comprobar la huella de la clave
-  ansible.builtin.assert:
-    that:
-      - netbird_agente_clave_huellas | difference(netbird_agente_huellas.stdout_lines) | length == 0
-    fail_msg: >-
-      La clave descargada tiene las huellas {{ netbird_agente_huellas.stdout_lines }} y se
-      esperaban {{ netbird_agente_clave_huellas }}. No se agrega el repositorio.
-  tags: [netbird-agente, paquetes]
+    - name: Comprobar la huella de la clave
+      ansible.builtin.assert:
+        that:
+          - netbird_agente_clave_huellas | difference(netbird_agente_huellas.stdout_lines) | length == 0
+        fail_msg: >-
+          La clave descargada tiene las huellas {{ netbird_agente_huellas.stdout_lines }} y se
+          esperaban {{ netbird_agente_clave_huellas }}. No se agrega el repositorio.
+      tags: [netbird-agente, paquetes]
 
-- name: Agregar el repositorio de NetBird
-  ansible.builtin.apt_repository:
-    repo: "deb [signed-by=/etc/apt/keyrings/netbird.asc] {{ netbird_agente_repo }} stable main"
-    filename: netbird
-    state: present
-    update_cache: true
-  tags: [netbird-agente, paquetes]
+    - name: Agregar el repositorio de NetBird
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/netbird.asc] {{ netbird_agente_repo }} stable main"
+        filename: netbird
+        state: present
+        update_cache: true
+      tags: [netbird-agente, paquetes]
 
-- name: Instalar el cliente de NetBird
-  ansible.builtin.apt:
-    name: netbird
-    state: present
-    lock_timeout: 300
-  tags: [netbird-agente, paquetes]
+    - name: Instalar el cliente de NetBird
+      ansible.builtin.apt:
+        name: netbird
+        state: present
+        lock_timeout: 300
+      tags: [netbird-agente, paquetes]
 
-# Una actualizacion general no debe cambiar el cliente sin avisar
-- name: Retener el paquete
-  ansible.builtin.dpkg_selections:
-    name: netbird
-    selection: hold
+    # Una actualizacion general no debe cambiar el cliente sin avisar
+    - name: Retener el paquete
+      ansible.builtin.dpkg_selections:
+        name: netbird
+        selection: hold
+      tags: [netbird-agente, paquetes]
+
+- name: Instalar el cliente de NetBird (Rocky / RHEL)
+  when: ansible_os_family == 'RedHat'
   tags: [netbird-agente, paquetes]
+  block:
+    # Rocky la CA de FreeIPA ya esta en el sistema
+    - name: Instalar los requisitos
+      ansible.builtin.dnf:
+        name: [gnupg2, ca-certificates, curl, python3-dnf-plugin-versionlock]
+        state: present
+        lock_timeout: 300
+
+    - name: Descargar la clave del repositorio
+      ansible.builtin.get_url:
+        url: "{{ netbird_agente_rpm_clave_url }}"
+        dest: /etc/pki/rpm-gpg/RPM-GPG-KEY-netbird
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Leer la huella de la clave
+      ansible.builtin.shell:
+        cmd: "gpg --show-keys --with-colons /etc/pki/rpm-gpg/RPM-GPG-KEY-netbird | awk -F: '/^fpr:/ {print $10}'"
+      register: netbird_agente_huellas_rpm
+      changed_when: false
+
+    - name: Comprobar la huella de la clave
+      ansible.builtin.assert:
+        that:
+          - netbird_agente_rpm_clave_huellas | difference(netbird_agente_huellas_rpm.stdout_lines) | length == 0
+        fail_msg: >-
+          La clave descargada tiene las huellas {{ netbird_agente_huellas_rpm.stdout_lines }} y se
+          esperaban {{ netbird_agente_rpm_clave_huellas }}. No se agrega el repositorio. Si la huella
+          descargada es la correcta, contrastarla con la documentacion de NetBird y cambiar
+          netbird_agente_rpm_clave_huellas.
+
+    - name: Importar la clave
+      ansible.builtin.rpm_key:
+        key: /etc/pki/rpm-gpg/RPM-GPG-KEY-netbird
+        state: present
+
+    - name: Agregar el repositorio de NetBird
+      ansible.builtin.yum_repository:
+        name: netbird
+        description: NetBird
+        baseurl: "{{ netbird_agente_rpm_repo }}"
+        enabled: true
+        gpgcheck: true
+        repo_gpgcheck: true
+        gpgkey: file:///etc/pki/rpm-gpg/RPM-GPG-KEY-netbird
+
+    # dnf importa solo la clave del repo
+    - name: Actualizar los metadatos del repositorio
+      ansible.builtin.command:
+        cmd: dnf -y makecache --repo netbird
+      changed_when: false
+
+    - name: Instalar el cliente de NetBird
+      ansible.builtin.dnf:
+        name: netbird
+        state: present
+        lock_timeout: 300
+
+    # Una actualizacion general no debe cambiar el cliente sin avisar
+    - name: Consultar los paquetes retenidos
+      ansible.builtin.command:
+        cmd: dnf -q versionlock list
+      register: netbird_agente_retenidos
+      changed_when: false
+
+    - name: Retener el paquete
+      ansible.builtin.command:
+        cmd: dnf -q versionlock add netbird
+      when: "'netbird-' not in netbird_agente_retenidos.stdout"
 
 - name: Fijar la direccion del servidor de la VPN (red de gestion)
   ansible.builtin.lineinfile:
@@ -130,7 +210,7 @@
           (netbird_clave_leida.content | b64decode | trim)]
           + (['--disable-dns'] if netbird_agente_deshabilitar_dns | bool else []) }}
       no_log: true
-
+  # Reintentos al reiniciar agente
   rescue:
     - name: Reiniciar el agente
       ansible.builtin.systemd:

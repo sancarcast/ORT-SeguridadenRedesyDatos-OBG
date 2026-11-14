@@ -1,7 +1,16 @@
 ---
-# ==========================
-#  Playbook para hardening
-# ==========================
+# ===============================================
+#  Endurecimiento de la infraestructura y Wazuh
+# ===============================================
+
+# Hardening
+
+- name: Detectar el puerto de SSH
+  hosts: all
+  gather_facts: false
+  roles:
+    - role: detectar_puerto_ssh
+      tags: [always]
 
 - name: Endurecimiento base de la infraestructura
   hosts: all
@@ -11,7 +20,7 @@
   roles:
     - role: base
       tags: [base]
-
+      
     - role: actualizaciones
       tags: [actualizaciones]
 
@@ -33,3 +42,28 @@
     - role: dns_recursivo
       tags: [dns]
       when: inventory_hostname == 'dns01'
+
+# Wazuh
+
+- name: Detectar el puerto de SSH
+  hosts: all
+  gather_facts: false
+  roles:
+    - role: detectar_puerto_ssh
+      tags: [always]
+
+- name: Wazuh, servidor todo en uno
+  hosts: wazuh01
+  become: true
+  force_handlers: true
+  roles:
+    - role: wazuh_server
+      tags: [wazuh]
+
+- name: Wazuh, agentes
+  hosts: all:!wazuh01
+  become: true
+  force_handlers: true
+  roles:
+    - role: wazuh_agent
+      tags: [wazuh-agente]

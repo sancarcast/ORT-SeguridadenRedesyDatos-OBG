@@ -1,7 +1,7 @@
 ---
-# =============================================================
-#  VPN: servidor de NetBird, su configuracion por API y el agente del bastion
-# =============================================================
+# ==================================================================
+#  VPN: servidor de NetBird, su configuracion por API y los agentes
+# ==================================================================
 
 - name: Servidor de NetBird y su configuracion
   hosts: nb01
@@ -14,8 +14,8 @@
     - role: netbird_config
       tags: [netbird-config]
 
-- name: Agente de NetBird en el bastion y en wazuh01
-  hosts: bastion01:wazuh01
+- name: Agente de NetBird en el bastion, en wazuh01 y en ipa01
+  hosts: bastion01:wazuh01:ipa01
   become: true
 
   roles:

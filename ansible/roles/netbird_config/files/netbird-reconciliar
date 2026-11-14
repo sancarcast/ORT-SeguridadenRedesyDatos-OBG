@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# (rol netbird_config). Lleva NetBird al estado deseado por su API
 
 import argparse
 import copy
@@ -91,7 +90,6 @@ def fecha(texto):
 
 # usuarios de servicio y tokens
 class Servicios:
-   
     def __init__(self, cfg):
         self.cfg = cfg
         self.dir = pathlib.Path(cfg["directorio"])
@@ -175,6 +173,7 @@ def preparar_acceso(cfg, api, secretos, cambios, permitir_arranque):
             raise Falla("NetBird inicializo la instancia pero no devolvio un token: el servidor tiene que "
                         "arrancar con NB_SETUP_PAT_ENABLED=true. Si la instancia quedo a medias, reiniciar la base "
                         "(docker compose down -v en /opt/netbird)")
+
         for resto in list(dir_.glob("token*")) + [servicios.estado_ruta] + list((dir_ / "claves").glob("*")):
             resto.unlink(missing_ok=True)
         servicios.estado = {}
@@ -350,6 +349,47 @@ def politicas(api, cfg, cambios, pendientes):
             cambios.append(f"politica {deseada['nombre']} actualizada")
 
 
+# administradores del panel
+def personas_de_grupos(api, nombres):
+    por_grupo = grupos_por_nombre(api)
+    ids = {str(por_grupo[g]["id"]): g for g in nombres if g in por_grupo}
+    personas = []
+    for u in api.pedir("GET", "/api/users") or []:
+        if u.get("is_service_user"):
+            continue
+        if any(str(x) in ids for x in (u.get("auto_groups") or [])):
+            personas.append(u)
+    return ids, personas
+
+
+def es_administrador(usuario):
+    return str(usuario.get("role", "")).lower() in ("admin", "owner")
+
+
+def nombre_de(usuario):
+    return usuario.get("email") or usuario.get("name") or str(usuario.get("id"))
+
+
+def administradores(api, cfg, cambios, pendientes):
+    deseados = cfg.get("administradores") or []
+    if not deseados:
+        return
+    ids, personas = personas_de_grupos(api, deseados)
+    if not ids:
+        pendientes.append("administradores del panel: todavia no existe ningun grupo de " + ", ".join(deseados) +
+                          " (lo crea NetBird cuando entra la primera persona con ese rol)")
+        return
+    if not personas:
+        pendientes.append("administradores del panel: ninguna persona aparece todavia en " + ", ".join(sorted(ids.values())))
+        return
+    for u in personas:
+        if es_administrador(u):
+            continue
+        api.pedir("PUT", f"/api/users/{urllib.parse.quote(str(u['id']))}",
+                  {"role": "admin", "auto_groups": list(u.get("auto_groups") or []), "is_blocked": bool(u.get("is_blocked", False))})
+        cambios.append(f"{nombre_de(u)} pasa a administrador del panel de NetBird")
+
+
 # verificacion
 def verificar(api_base, cfg):
     comprobaciones = {}
@@ -390,6 +430,13 @@ def verificar(api_base, cfg):
     por_grupo = grupos_por_nombre(api)
     for nombre in cfg["grupos"]:
         comprobaciones[f"grupo {nombre}"] = nombre in por_grupo
+    if cfg.get("administradores"):
+        _ids, personas = personas_de_grupos(api, cfg["administradores"])
+        admins = sorted(nombre_de(u) for u in personas if es_administrador(u))
+        detalles["administradores"] = admins
+        if not admins:
+            pendientes.append("administradores del panel: ninguna persona de " + ", ".join(cfg["administradores"]) +
+                              " es administradora todavia (entra por Keycloak y el temporizador la promueve)")
     existentes_claves = api.pedir("GET", "/api/setup-keys") or []
     for clave in cfg["claves"]:
         archivo = pathlib.Path(cfg["directorio"]) / "claves" / clave["archivo"]
@@ -444,6 +491,7 @@ def main():
                 raise Falla("el token de automatizacion dejo de funcionar al activar los grupos permitidos "
                             "(jwt_allow_groups). Poner netbird_grupos_permitidos: [] y reiniciar la base: "
                             f"{error}") from None
+        administradores(acceso, cfg, cambios, pendientes)
     except Falla as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False))
         aviso(f"[error] {error}")

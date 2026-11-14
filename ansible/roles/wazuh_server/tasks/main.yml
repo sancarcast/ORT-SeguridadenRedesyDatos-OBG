@@ -168,8 +168,8 @@
   tags: [wazuh, reglas]
 
 - name: Desplegar las reglas propias
-  ansible.builtin.copy:
-    src: cdg_rules.xml
+  ansible.builtin.template:
+    src: cdg_rules.xml.j2
     dest: /var/ossec/etc/rules/cdg_rules.xml
     owner: root
     group: wazuh
