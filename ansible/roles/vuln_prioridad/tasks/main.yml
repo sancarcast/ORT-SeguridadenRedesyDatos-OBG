@@ -1,7 +1,7 @@
 ---
-# ====================
+# =====================
 #  Rol vuln_prioridad
-# ====================
+# =====================
 
 - name: Comprobar los datos que el rol necesita
   ansible.builtin.assert:
@@ -10,6 +10,20 @@
     fail_msg: >-
       Falta el secreto vuln_lector_password en inventory/host_vars/wazuh01 (Vault, 16 caracteres o mas).
   tags: [vuln]
+
+- name: Comprobar los datos del aviso por n8n
+  ansible.builtin.assert:
+    that:
+      - hostvars['auto01'] is defined
+      - hostvars['auto01']['n8n_webhook_token'] | default('') | length >= 32
+      - not (vuln_correo_activo | bool)
+    fail_msg: >-
+      El aviso por n8n necesita auto01 en el inventario y el secreto n8n_webhook_token en inventory/host_vars/auto01
+      (Vault, 32 caracteres o mas; es el mismo que usa el rol auto_ia para el webhook). Tampoco puede estar activo a la
+      vez el correo directo (vuln_correo_activo): con n8n, el correo lo envia n8n. Para no usar n8n, poner
+      vuln_n8n_activo: false.
+  when: vuln_n8n_activo | bool
+  tags: [vuln, vuln-n8n]
 
 #  Usuario de solo lectura en el indexador
 - name: Leer la contrasena de admin del indexador
@@ -32,7 +46,7 @@
       (vuln_wazuh_install_dir).
   tags: [vuln, vuln-usuario]
 
-# El rol solo lee los indices de vulnerabilidades
+# El rol solo puede leer los indices de vulnerabilidades
 - name: Crear el rol de solo lectura en el indexador
   ansible.builtin.uri:
     url: "{{ vuln_indexador_url }}/_plugins/_security/api/roles/{{ vuln_indexador_rol }}"
@@ -106,7 +120,6 @@
     msg: "{{ vuln_indexador_usuario }} lee {{ vuln_lectura.json.count }} hallazgos de {{ vuln_indexador_indice }}"
   tags: [vuln, vuln-usuario, verificacion]
 
- 
 #  Herramienta, configuracion y temporizador
 - name: Crear el usuario del sistema
   ansible.builtin.user:
@@ -162,7 +175,26 @@
   no_log: true
   tags: [vuln]
 
-# Correo
+# El token es el de auto01
+- name: Guardar el token del webhook de n8n
+  ansible.builtin.copy:
+    content: "{{ hostvars['auto01']['n8n_webhook_token'] }}\n"
+    dest: "{{ vuln_dir_config }}/n8n.token"
+    owner: root
+    group: "{{ vuln_usuario_sistema }}"
+    mode: "0640"
+  when: vuln_n8n_activo | bool
+  no_log: true
+  tags: [vuln, vuln-n8n]
+
+- name: Quitar el token de n8n si el aviso esta desactivado
+  ansible.builtin.file:
+    path: "{{ vuln_dir_config }}/n8n.token"
+    state: absent
+  when: not (vuln_n8n_activo | bool)
+  tags: [vuln, vuln-n8n]
+
+# Correo directo
 
 - name: Comprobar los datos del correo
   ansible.builtin.assert:
@@ -237,9 +269,32 @@
     state: started
   tags: [vuln]
 
- 
-# Primer reporte
- 
+#  n8n y primer reporte 
+- name: Comprobar que el flujo de n8n responde
+  ansible.builtin.command:
+    argv: [runuser, -u, "{{ vuln_usuario_sistema }}", --, /usr/local/bin/vuln-prioridad, probar-n8n]
+  register: vuln_n8n_prueba
+  failed_when: false
+  changed_when: false
+  when: vuln_n8n_activo | bool
+  tags: [vuln, vuln-n8n, verificacion]
+
+- name: Detener si n8n no responde
+  ansible.builtin.assert:
+    that:
+      - vuln_n8n_prueba.rc == 0
+    fail_msg: >-
+      {{ (vuln_n8n_prueba.stderr | default('') | trim) or (vuln_n8n_prueba.stdout | default('') | trim) }}
+      Primero hay que aplicar 11-automatizacion.yml (carga el flujo en n8n). Para trabajar sin n8n:
+      vuln_n8n_activo: false.
+  when: vuln_n8n_activo | bool
+  tags: [vuln, vuln-n8n, verificacion]
+
+- name: Ver si ya hay un reporte
+  ansible.builtin.stat:
+    path: "{{ vuln_dir_datos }}/reportes/ultimo"
+  register: vuln_ultimo
+  tags: [vuln, verificacion]
 
 - name: Generar el primer reporte
   ansible.builtin.command:
@@ -247,9 +302,16 @@
   register: vuln_primero
   failed_when: false
   changed_when: vuln_primero.rc == 0
+  when: not vuln_ultimo.stat.exists or (vuln_forzar_reporte | bool)
   tags: [vuln, verificacion]
 
 - name: Resultado del primer reporte
   ansible.builtin.debug:
-    msg: "{{ (vuln_primero.stdout_lines | default([]))[:25] if vuln_primero.rc == 0 else ['El primer reporte no se pudo generar:'] + (vuln_primero.stderr_lines | default([])) + ['Si dice que no hay hallazgos, esperar a que los agentes envien su inventario y repetir con: sudo -u ' ~ vuln_usuario_sistema ~ ' vuln-prioridad semanal'] }}"
+    msg: >-
+      {{ ((vuln_primero.stdout_lines | default([]))[:6] + ['[...]'] + (vuln_primero.stdout_lines | default([]))[-14:])
+         + ([] if vuln_primero.rc == 0 else
+            ['El primer reporte termino con error:'] + (vuln_primero.stderr_lines | default([]))
+            + ['Si dice que no hay hallazgos, esperar a que los agentes envien su inventario y repetir con: sudo -u '
+               ~ vuln_usuario_sistema ~ ' vuln-prioridad semanal']) }}
+  when: vuln_primero is not skipped
   tags: [vuln, verificacion]

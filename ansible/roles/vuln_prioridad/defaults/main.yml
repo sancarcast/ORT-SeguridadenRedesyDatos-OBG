@@ -4,6 +4,8 @@
 vuln_dir_config: /etc/vuln-prioridad
 vuln_dir_datos: /var/lib/vuln-prioridad
 vuln_usuario_sistema: vulnprio
+
+# directorio del instalador de Wazuh
 vuln_wazuh_install_dir: "{{ wazuh_install_dir | default('/root') }}"
 
 vuln_indexador_url: "https://127.0.0.1:9200"
@@ -17,18 +19,32 @@ vuln_kev_url: "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vu
 vuln_epss_url: "https://api.first.org/data/v1/epss"
 vuln_cache_horas: 24
 
-# Priorizacion de CVE
+# Priorizacion
 vuln_umbral_epss_alto: 0.10
 vuln_umbral_epss_medio: 0.01
 vuln_umbral_cvss_alto: 7.0
 
-# Reporte automatico los lunes a las 07:00
+# Reporte automatico
 vuln_semanal_calendario: "Mon *-*-* 07:00:00"
 
-# Reportes que se conservan
+# Reportes se conservan en /var/lib/vuln-prioridad/reporte
 vuln_reportes_conservar: 8
 
-# Correo con el reporte priorizado
+# Aviso por n8n
+vuln_n8n_activo: true
+vuln_n8n_host: "{{ (hostvars['auto01'] | default({}))['ansible_host'] | default('auto01') }}"
+vuln_n8n_puerto: 5678
+vuln_n8n_ruta: vuln-reporte
+vuln_n8n_cabecera: X-Token-Vuln
+vuln_n8n_url: "http://{{ vuln_n8n_host }}:{{ vuln_n8n_puerto }}/webhook/{{ vuln_n8n_ruta }}"
+
+# Segundos que espera la respuesta de n8n
+vuln_n8n_timeout: 400
+
+# true genera un reporte
+vuln_forzar_reporte: false
+
+# Correo directo por SMTP
 vuln_correo_activo: false
 vuln_correo_servidor: smtp.gmail.com
 vuln_correo_puerto: 587

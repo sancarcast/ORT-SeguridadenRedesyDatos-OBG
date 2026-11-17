@@ -1,0 +1,178 @@
+{#-
+  Flujo de n8n "Reporte de vulnerabilidades"
+-#}
+{%- set config = {
+  'modelo': auto_ia_modelo,
+  'correo': {
+    'activo': auto_ia_correo_activo | bool,
+    'desde': auto_ia_correo_desde | default(auto_ia_correo_usuario, true),
+    'para': auto_ia_correo_para | join(', '),
+    'asunto': auto_ia_correo_asunto
+  }
+} -%}
+{%- set cabecera_js = 'const CONFIG = ' ~ (config | to_json) ~ ';\n' -%}
+{%- set cred_token = {'httpHeaderAuth': {'id': auto_ia_cred_token_id, 'name': 'Token del webhook de vulnerabilidades'}} -%}
+{%- set cred_smtp = {'smtp': {'id': auto_ia_cred_smtp_id, 'name': 'Correo del reporte de vulnerabilidades'}} -%}
+{%- set cond_base = {'caseSensitive': true, 'leftValue': '', 'typeValidation': 'strict', 'version': 2} -%}
+{%- set es_verdadero = {'type': 'boolean', 'operation': 'true', 'singleValue': true} -%}
+
+{%- set nodos = [
+  {
+    'id': 'cdg-n01-webhook',
+    'name': 'Webhook',
+    'type': 'n8n-nodes-base.webhook',
+    'typeVersion': 2,
+    'position': [0, 200],
+    'webhookId': '6f2d3c1e-8a4b-4c7d-9e11-2b5a7c9d0e13',
+    'parameters': {
+      'httpMethod': 'POST',
+      'path': auto_ia_webhook_ruta,
+      'authentication': 'headerAuth',
+      'responseMode': 'responseNode',
+      'options': {}
+    },
+    'credentials': cred_token
+  },
+  {
+    'id': 'cdg-n02-preparar',
+    'name': 'Preparar',
+    'type': 'n8n-nodes-base.code',
+    'typeVersion': 2,
+    'position': [220, 200],
+    'parameters': {
+      'mode': 'runOnceForAllItems',
+      'language': 'javaScript',
+      'jsCode': cabecera_js ~ lookup('file', 'flujo/preparar.js')
+    }
+  },
+  {
+    'id': 'cdg-n03-es-prueba',
+    'name': 'Es prueba',
+    'type': 'n8n-nodes-base.if',
+    'typeVersion': 2.2,
+    'position': [440, 200],
+    'parameters': {
+      'conditions': {
+        'options': cond_base,
+        'conditions': [
+          {'id': 'cdg-cond-prueba', 'leftValue': '={{ $json.prueba === true }}', 'rightValue': '', 'operator': es_verdadero}
+        ],
+        'combinator': 'and'
+      },
+      'options': {}
+    }
+  },
+  {
+    'id': 'cdg-n04-responder-prueba',
+    'name': 'Responder prueba',
+    'type': 'n8n-nodes-base.respondToWebhook',
+    'typeVersion': 1.1,
+    'position': [660, 80],
+    'parameters': {
+      'respondWith': 'json',
+      'responseBody': '={{ JSON.stringify($json.respuesta) }}',
+      'options': {}
+    }
+  },
+  {
+    'id': 'cdg-n05-ollama',
+    'name': 'Ollama',
+    'type': 'n8n-nodes-base.httpRequest',
+    'typeVersion': 4.2,
+    'position': [660, 320],
+    'onError': 'continueRegularOutput',
+    'parameters': {
+      'method': 'POST',
+      'url': auto_ia_ollama_url,
+      'sendBody': true,
+      'specifyBody': 'json',
+      'jsonBody': '={{ JSON.stringify($json.ollama) }}',
+      'options': {'timeout': auto_ia_ollama_timeout_ms | int}
+    }
+  },
+  {
+    'id': 'cdg-n06-armar-correo',
+    'name': 'Armar correo',
+    'type': 'n8n-nodes-base.code',
+    'typeVersion': 2,
+    'position': [880, 320],
+    'parameters': {
+      'mode': 'runOnceForAllItems',
+      'language': 'javaScript',
+      'jsCode': cabecera_js ~ lookup('file', 'flujo/armar-correo.js')
+    }
+  },
+  {
+    'id': 'cdg-n07-hay-que-enviar',
+    'name': 'Hay que enviar',
+    'type': 'n8n-nodes-base.if',
+    'typeVersion': 2.2,
+    'position': [1100, 320],
+    'parameters': {
+      'conditions': {
+        'options': cond_base,
+        'conditions': [
+          {'id': 'cdg-cond-enviar', 'leftValue': '={{ $json.correo.enviar }}', 'rightValue': '', 'operator': es_verdadero}
+        ],
+        'combinator': 'and'
+      },
+      'options': {}
+    }
+  },
+  {
+    'id': 'cdg-n08-enviar-correo',
+    'name': 'Enviar correo',
+    'type': 'n8n-nodes-base.emailSend',
+    'typeVersion': 2.1,
+    'position': [1320, 220],
+    'parameters': {
+      'operation': 'send',
+      'fromEmail': '={{ $json.correo.desde }}',
+      'toEmail': '={{ $json.correo.para }}',
+      'subject': '={{ $json.correo.asunto }}',
+      'emailFormat': 'both',
+      'text': '={{ $json.correo.texto }}',
+      'html': '={{ $json.correo.html }}',
+      'options': {'appendAttribution': false}
+    },
+    'credentials': cred_smtp
+  },
+  {
+    'id': 'cdg-n09-responder',
+    'name': 'Responder',
+    'type': 'n8n-nodes-base.respondToWebhook',
+    'typeVersion': 1.1,
+    'position': [1540, 320],
+    'parameters': {
+      'respondWith': 'json',
+      'responseBody': "={{ JSON.stringify($('Armar correo').first().json.respuesta) }}",
+      'options': {}
+    }
+  }
+] -%}
+
+{%- set conexiones = {
+  'Webhook': {'main': [[{'node': 'Preparar', 'type': 'main', 'index': 0}]]},
+  'Preparar': {'main': [[{'node': 'Es prueba', 'type': 'main', 'index': 0}]]},
+  'Es prueba': {'main': [
+    [{'node': 'Responder prueba', 'type': 'main', 'index': 0}],
+    [{'node': 'Ollama', 'type': 'main', 'index': 0}]
+  ]},
+  'Ollama': {'main': [[{'node': 'Armar correo', 'type': 'main', 'index': 0}]]},
+  'Armar correo': {'main': [[{'node': 'Hay que enviar', 'type': 'main', 'index': 0}]]},
+  'Hay que enviar': {'main': [
+    [{'node': 'Enviar correo', 'type': 'main', 'index': 0}],
+    [{'node': 'Responder', 'type': 'main', 'index': 0}]
+  ]},
+  'Enviar correo': {'main': [[{'node': 'Responder', 'type': 'main', 'index': 0}]]}
+} -%}
+
+{{ [{
+  'id': auto_ia_flujo_id,
+  'name': auto_ia_flujo_nombre,
+  'active': false,
+  'nodes': nodos,
+  'connections': conexiones,
+  'settings': {'executionOrder': 'v1'},
+  'pinData': {}
+}] | to_nice_json }}

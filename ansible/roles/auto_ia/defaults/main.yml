@@ -1,21 +1,46 @@
 ---
-# Rol auto_ia - n8n y Ollama en auto01 defaults
+# Rol auto_ia - n8n y Ollama en auto01 (ADR-025)
 
 auto_ia_dir: /opt/automatizacion
 auto_ia_subred: 172.31.251.0/24
 auto_ia_gateway: 172.31.251.1
 
-# Versiones
+# Versiones exactas
 auto_ia_imagen_n8n: "docker.n8n.io/n8nio/n8n:2.39.8"
 auto_ia_imagen_ollama: "ollama/ollama:0.40.6"
 
-# Modelo local. qwen2.5:3b
+# Modelo local qwen2.5:3b 
 auto_ia_modelo: "qwen2.5:3b"
-
 auto_ia_zona_horaria: America/Montevideo
 auto_ia_n8n_nombre: "auto01.{{ ipa_dominio }}"
 
-# Dueño n8n
+# El dueño de n8n se crea por su API
 auto_ia_n8n_owner_email: "admin@{{ ipa_dominio }}"
 auto_ia_n8n_owner_nombre: Administrador
 auto_ia_n8n_owner_apellido: Automatizacion
+
+#  Flujo "Reporte de vulnerabilidades"
+auto_ia_flujo_id: cdgVulnReporte01
+auto_ia_flujo_nombre: "Reporte de vulnerabilidades"
+auto_ia_webhook_ruta: vuln-reporte
+auto_ia_webhook_cabecera: X-Token-Vuln
+auto_ia_cred_token_id: cdgVulnToken0001
+auto_ia_cred_smtp_id: cdgSmtpCorreo001
+auto_ia_ollama_url: "http://ollama:11434/api/chat"
+
+# Timeout a los 5 minutos
+auto_ia_ollama_timeout_ms: 300000
+
+# Correo
+auto_ia_correo_activo: false
+auto_ia_correo_servidor: smtp.gmail.com
+auto_ia_correo_puerto: 587
+auto_ia_correo_seguridad: starttls
+auto_ia_correo_usuario: ""
+auto_ia_correo_desde: ""
+auto_ia_correo_para: []
+auto_ia_correo_asunto: "Vulnerabilidades priorizadas ({fecha}): {p1} críticas, {p2} altas"
+auto_ia_correo_clave: ""
+
+# Con true se vuelve a cargar el flujo aunque no haya cambiado
+auto_ia_flujo_forzar: false

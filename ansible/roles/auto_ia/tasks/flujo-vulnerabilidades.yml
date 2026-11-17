@@ -1,0 +1,201 @@
+---
+# ============================================
+#  Flujo "Reporte de vulnerabilidades" en n8n
+# ============================================
+
+- name: Comprobar que auto01 llega al servidor de correo
+  ansible.builtin.wait_for:
+    host: "{{ auto_ia_correo_servidor }}"
+    port: "{{ auto_ia_correo_puerto | int }}"
+    timeout: 10
+  register: auto_ia_smtp
+  ignore_errors: true
+  when: auto_ia_correo_activo | bool
+  tags: [auto-ia, flujo, verificacion]
+
+- name: Detener si no hay salida al servidor de correo
+  ansible.builtin.assert:
+    that:
+      - auto_ia_smtp is skipped or not (auto_ia_smtp.failed | default(false))
+    fail_msg: >-
+      auto01 no llega a {{ auto_ia_correo_servidor }}:{{ auto_ia_correo_puerto }}. La salida de la zona soc la da
+      OPNsense: hace falta una regla que permita ese puerto desde 10.10.20.0/24 hacia internet. Para probar el
+      flujo sin correo, dejar auto_ia_correo_activo en false.
+  tags: [auto-ia, flujo, verificacion]
+
+- name: Crear la carpeta de estado del flujo
+  ansible.builtin.file:
+    path: "{{ auto_ia_dir }}/estado"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  tags: [auto-ia, flujo]
+
+# La huella cubre el flujo
+- name: Calcular la huella del flujo y de las credenciales
+  ansible.builtin.set_fact:
+    auto_ia_flujo_huella: >-
+      {{ (lookup('template', 'flujo-vulnerabilidades.json.j2') ~ lookup('template', 'credenciales.json.j2') ~ n8n_encryption_key)
+         | hash('sha256') }}
+  no_log: true
+  tags: [auto-ia, flujo]
+
+- name: Leer la huella del ultimo flujo cargado
+  ansible.builtin.slurp:
+    src: "{{ auto_ia_dir }}/estado/flujo-vulnerabilidades.sha256"
+  register: auto_ia_marca
+  failed_when: false
+  tags: [auto-ia, flujo]
+
+# Prueba de punta a punta de la red
+- name: Probar el webhook del flujo
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:5678/webhook/{{ auto_ia_webhook_ruta }}"
+    method: POST
+    headers: "{{ {auto_ia_webhook_cabecera: n8n_webhook_token} }}"
+    body_format: json
+    body:
+      prueba: true
+    status_code: [200, 400, 401, 403, 404, 500, 502, 503]
+    timeout: 20
+    return_content: true
+  register: auto_ia_probe
+  failed_when: false
+  changed_when: false
+  no_log: true
+  tags: [auto-ia, flujo]
+
+- name: Decidir si hay que cargar el flujo
+  ansible.builtin.set_fact:
+    auto_ia_flujo_cargar: >-
+      {{ (auto_ia_flujo_forzar | bool)
+         or (auto_ia_probe.status | default(-1)) != 200
+         or (auto_ia_marca.content | default('') | b64decode | trim) != auto_ia_flujo_huella }}
+  tags: [auto-ia, flujo]
+
+- name: Informar la decision
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'Se carga el flujo: ' ~ (
+           'se pidio con auto_ia_flujo_forzar' if (auto_ia_flujo_forzar | bool) else
+           ('el webhook no responde (HTTP ' ~ (auto_ia_probe.status | default(-1)) ~ ')' if (auto_ia_probe.status | default(-1)) != 200 else
+            'el flujo o las credenciales cambiaron'))
+         if (auto_ia_flujo_cargar | bool) else
+         'El flujo ya esta cargado y responde: no se toca nada.' }}
+  tags: [auto-ia, flujo]
+
+#  Carga por la CLI de n8n
+- name: Cargar el flujo en n8n
+  when: auto_ia_flujo_cargar | bool
+  tags: [auto-ia, flujo]
+  block:
+    - name: Importar las credenciales
+      ansible.builtin.command:
+        argv: [docker, compose, exec, -T, n8n, n8n, "import:credentials", "--input=/dev/stdin"]
+        chdir: "{{ auto_ia_dir }}"
+        stdin: "{{ lookup('template', 'credenciales.json.j2') }}"
+      register: auto_ia_imp_cred
+      failed_when: false
+      changed_when: auto_ia_imp_cred.rc == 0
+      no_log: true
+
+    - name: Importar el flujo
+      ansible.builtin.command:
+        argv: [docker, compose, exec, -T, n8n, n8n, "import:workflow", "--input=/dev/stdin"]
+        chdir: "{{ auto_ia_dir }}"
+        stdin: "{{ lookup('template', 'flujo-vulnerabilidades.json.j2') }}"
+      register: auto_ia_imp_flujo
+      failed_when: false
+      changed_when: auto_ia_imp_flujo.rc == 0
+      no_log: true
+
+    - name: Publicar el flujo
+      ansible.builtin.command:
+        cmd: "docker compose exec -T n8n n8n publish:workflow --id={{ auto_ia_flujo_id }}"
+        chdir: "{{ auto_ia_dir }}"
+      register: auto_ia_publicar
+      failed_when: false
+      changed_when: auto_ia_publicar.rc == 0
+      when: auto_ia_imp_cred.rc == 0 and auto_ia_imp_flujo.rc == 0
+
+    - name: Informar lo que dijo la CLI de n8n si algo fallo
+      ansible.builtin.debug:
+        msg:
+          - "credenciales (rc {{ auto_ia_imp_cred.rc }}): {{ (auto_ia_imp_cred.stdout_lines | default([])) + (auto_ia_imp_cred.stderr_lines | default([])) }}"
+          - "flujo (rc {{ auto_ia_imp_flujo.rc }}): {{ (auto_ia_imp_flujo.stdout_lines | default([])) + (auto_ia_imp_flujo.stderr_lines | default([])) }}"
+          - "publicacion: {{ ((auto_ia_publicar.stdout_lines | default([])) + (auto_ia_publicar.stderr_lines | default([]))) if auto_ia_publicar is not skipped else 'no se intento' }}"
+      when: >-
+        auto_ia_imp_cred.rc != 0 or auto_ia_imp_flujo.rc != 0
+        or (auto_ia_publicar is not skipped and auto_ia_publicar.rc != 0)
+
+    - name: Detener si la carga fallo
+      ansible.builtin.assert:
+        that:
+          - auto_ia_imp_cred.rc == 0
+          - auto_ia_imp_flujo.rc == 0
+          - auto_ia_publicar is not skipped
+          - auto_ia_publicar.rc == 0
+        fail_msg: >-
+          No se pudo cargar el flujo en n8n (ver la salida de la CLI mas arriba). Para probar a mano:
+          docker compose exec n8n n8n --help, en {{ auto_ia_dir }}.
+
+    - name: Reiniciar n8n para registrar el webhook
+      ansible.builtin.command:
+        cmd: docker compose restart n8n
+        chdir: "{{ auto_ia_dir }}"
+      changed_when: true
+
+    - name: Esperar a que n8n responda tras el reinicio
+      ansible.builtin.uri:
+        url: http://127.0.0.1:5678/healthz
+      register: auto_ia_n8n_salud2
+      until: auto_ia_n8n_salud2.status == 200
+      retries: 40
+      delay: 5
+
+#  Verificacion y huella
+- name: Verificar que el webhook del flujo responde
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:5678/webhook/{{ auto_ia_webhook_ruta }}"
+    method: POST
+    headers: "{{ {auto_ia_webhook_cabecera: n8n_webhook_token} }}"
+    body_format: json
+    body:
+      prueba: true
+    status_code: [200, 400, 401, 403, 404, 500, 502, 503]
+    timeout: 20
+    return_content: true
+  register: auto_ia_verif
+  until: auto_ia_verif.status == 200
+  retries: 30
+  delay: 5
+  failed_when: false
+  changed_when: false
+  no_log: true
+  tags: [auto-ia, flujo, verificacion]
+
+- name: Comprobar el resultado de la verificacion
+  ansible.builtin.assert:
+    that:
+      - auto_ia_verif.status == 200
+      - "'prueba' in (auto_ia_verif.content | default(''))"
+    fail_msg: >-
+      El webhook http://127.0.0.1:5678/webhook/{{ auto_ia_webhook_ruta }} respondio HTTP {{ auto_ia_verif.status | default(-1) }}
+      (200 = ok; 404 = el flujo no esta publicado; 403 = el token no coincide; 500 = error dentro del flujo).
+      Cuerpo de la respuesta: {{ (auto_ia_verif.content | default(auto_ia_verif.msg | default('sin respuesta'))) | string | truncate(400) }}
+      Ver el flujo y sus ejecuciones en http://{{ ansible_host | default(inventory_hostname) }}:5678 (usuario {{ auto_ia_n8n_owner_email }}).
+    success_msg: >-
+      Flujo "{{ auto_ia_flujo_nombre }}" publicado: POST /webhook/{{ auto_ia_webhook_ruta }} responde 200
+      (correo {{ 'activo' if (auto_ia_correo_activo | bool) else 'apagado' }}, modelo {{ auto_ia_modelo }}).
+  tags: [auto-ia, flujo, verificacion]
+
+- name: Guardar la huella del flujo cargado
+  ansible.builtin.copy:
+    content: "{{ auto_ia_flujo_huella }}\n"
+    dest: "{{ auto_ia_dir }}/estado/flujo-vulnerabilidades.sha256"
+    owner: root
+    group: root
+    mode: "0640"
+  when: auto_ia_flujo_cargar | bool
+  tags: [auto-ia, flujo]

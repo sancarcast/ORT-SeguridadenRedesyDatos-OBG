@@ -1,0 +1,27 @@
+{#-
+  Credenciales de n8n para el flujo de vulnerabilidades
+-#}
+{%- set smtp_activo = auto_ia_correo_activo | bool -%}
+{%- set seguridad = auto_ia_correo_seguridad | default('starttls') -%}
+{{ [
+  {
+    'id': auto_ia_cred_token_id,
+    'name': 'Token del webhook de vulnerabilidades',
+    'type': 'httpHeaderAuth',
+    'data': {'name': auto_ia_webhook_cabecera, 'value': n8n_webhook_token}
+  },
+  {
+    'id': auto_ia_cred_smtp_id,
+    'name': 'Correo del reporte de vulnerabilidades',
+    'type': 'smtp',
+    'data': {
+      'user': auto_ia_correo_usuario if smtp_activo else 'sin-configurar',
+      'password': auto_ia_correo_clave if smtp_activo else 'sin-configurar',
+      'host': auto_ia_correo_servidor,
+      'port': auto_ia_correo_puerto | int,
+      'secure': seguridad == 'ssl',
+      'disableStarttls': false,
+      'hostName': ''
+    }
+  }
+] | to_nice_json }}

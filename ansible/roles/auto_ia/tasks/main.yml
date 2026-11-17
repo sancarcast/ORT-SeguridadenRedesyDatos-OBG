@@ -1,7 +1,7 @@
 ---
-# =======================================
+# ======================================
 #  Rol auto_ia - n8n y Ollama en auto01
-# =======================================
+# ======================================
 
 - name: Comprobar los datos que el rol necesita
   ansible.builtin.assert:
@@ -21,7 +21,22 @@
       en firewall_docker_subredes (ADR-010).
   tags: [auto-ia]
 
-# Salida a internet
+- name: Comprobar los datos del flujo de vulnerabilidades
+  ansible.builtin.assert:
+    that:
+      - n8n_webhook_token | default('') | length >= 32
+      - auto_ia_correo_seguridad in ['starttls', 'ssl']
+      - not (auto_ia_correo_activo | bool) or (auto_ia_correo_usuario | length > 0)
+      - not (auto_ia_correo_activo | bool) or (auto_ia_correo_para is not string and auto_ia_correo_para | length > 0)
+      - not (auto_ia_correo_activo | bool) or (auto_ia_correo_clave | default('') | length >= 8)
+    fail_msg: >-
+      Faltan datos del flujo de vulnerabilidades en inventory/host_vars/auto01. Secreto en Vault: n8n_webhook_token
+      (32 caracteres o mas; es el token que wazuh01 manda al webhook). Con auto_ia_correo_activo: true hacen falta
+      ademas auto_ia_correo_usuario, auto_ia_correo_para (lista) y el secreto auto_ia_correo_clave (la contrasena de
+      aplicacion de Gmail). auto_ia_correo_seguridad es starttls o ssl.
+  tags: [auto-ia, flujo]
+
+# Salida a internet para bajar las imagenes y el modelo
 - name: Comprobar la salida a internet de auto01
   ansible.builtin.uri:
     url: "{{ item }}"
@@ -87,7 +102,7 @@
   delay: 5
   tags: [auto-ia]
 
-# El dueño lo crea n8n
+# El dueño lo crea n8n solo
 - name: Iniciar sesion en n8n con el dueño
   ansible.builtin.uri:
     url: http://127.0.0.1:5678/rest/login
@@ -138,7 +153,7 @@
   poll: 15
   tags: [auto-ia]
 
-# Resumen de ejemplo
+# Resumen
 - name: Probar el modelo con un resumen de ejemplo
   when: auto_ia_descarga is changed or (auto_ia_probar_modelo | default(false) | bool)
   ansible.builtin.command:
@@ -174,3 +189,7 @@
       n8n {{ auto_ia_n8n_version.stdout | trim }} y {{ auto_ia_modelo }} listos.
       {{ 'Respuesta del modelo: ' ~ (auto_ia_prueba.stdout | regex_replace('\\x1b\\[[0-9;]*[A-Za-z]', '') | trim) if auto_ia_prueba is not skipped else 'Prueba del modelo omitida (ya estaba descargado; -e auto_ia_probar_modelo=true la fuerza).' }}
   tags: [auto-ia, verificacion]
+
+#  Flujo "Reporte de vulnerabilidades"
+- name: Cargar el flujo de vulnerabilidades en n8n
+  ansible.builtin.import_tasks: flujo-vulnerabilidades.yml

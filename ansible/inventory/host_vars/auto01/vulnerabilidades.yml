@@ -1,0 +1,10 @@
+---
+# Flujo "Reporte de vulnerabilidades" de n8n
+
+auto_ia_correo_activo: true
+auto_ia_correo_usuario: "ort.clsc@gmail.com"
+auto_ia_correo_para:
+   - "ort.clsc@gmail.com"
+auto_ia_correo_servidor: smtp.gmail.com
+auto_ia_correo_puerto: 587
+auto_ia_correo_seguridad: starttls

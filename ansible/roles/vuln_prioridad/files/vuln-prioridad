@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-
+"""vuln-prioridad - Reporte de vulnerabilidades de Wazuh priorizado con EPSS, KEV y ransomware
+"""
 import argparse
 import base64
 import csv
@@ -45,9 +46,15 @@ DEFECTO = {
     "correo_desde": "",
     "correo_para": [],
     "correo_asunto": "Vulnerabilidades priorizadas ({fecha}): {p1} críticas, {p2} altas",
+    # n8n
+    "n8n_activo": False,
+    "n8n_url": "",
+    "n8n_cabecera": "X-Token-Vuln",
+    "n8n_token_archivo": "/etc/vuln-prioridad/n8n.token",
+    "n8n_timeout": 400,
 }
 
-# Hallazgos
+# Donde busca cada dato en un hallazgo
 CAMPOS = {
     "cve": ("vulnerability.id", "data.vulnerability.cve", "cve"),
     "agente": ("agent.name", "agente", "agent_name"),
@@ -553,7 +560,9 @@ def escribir_salidas(carpeta, ranking, acciones, hallazgos, fuentes, top, origen
     with open(os.path.join(carpeta, "resumen.md"), "w", encoding="utf-8") as f:
         f.write(resumen_md(ranking, acciones, hallazgos, fuentes, top, origen))
     compacto = {"fecha": ahora().strftime("%Y-%m-%d"), "hallazgos": len(hallazgos), "cves": len(ranking),
-                "hosts": len({h["agente"] for h in hallazgos}),
+                "hosts": len({h["agente"] for h in hallazgos}), "carpeta": os.path.abspath(carpeta),
+                "fuentes": "KEV %s (%s entradas, %s) y EPSS (%s)" % (fuentes["kev_catalogo"] or "sin datos",
+                                                                      fuentes["kev_entradas"], fuentes["kev"], fuentes["epss"]),
                 "por_prioridad": {"P%d" % k: sum(1 for c in ranking if c["nivel"] == k) for k in (1, 2, 3, 4)},
                 "top": [{"cve": c["cve"], "prioridad": "P%d" % c["nivel"], "razon": c["razon"], "ransomware": c["ransomware"],
                          "kev": bool(c["kev"]), "epss": c["epss"], "cvss": c["cvss"], "hosts": c["hosts"],
@@ -634,6 +643,95 @@ def enviar_correo(cfg, carpeta):
     except (smtplib.SMTPException, OSError, ssl.SSLError) as e:
         raise Error("No se pudo enviar el correo por %s:%s: %s" % (cfg["correo_servidor"], cfg["correo_puerto"], e))
     print("Correo enviado a %s (%s)." % (", ".join(cfg["correo_para"]), msg["Subject"]))
+
+
+# n8n
+
+PISTAS_N8N = {
+    401: "el token no fue aceptado",
+    403: "el token no coincide con el del webhook de n8n (n8n_webhook_token en auto01)",
+    404: "el flujo no esta publicado en n8n (correr 11-automatizacion.yml)",
+    500: "fallo dentro del flujo; las ejecuciones se ven en la interfaz de n8n (puerto 5678)",
+}
+
+
+def llamar_n8n(cfg, cuerpo):
+    url = cfg.get("n8n_url")
+    if not url:
+        raise Error("Falta n8n_url en la configuracion (rol vuln_prioridad, vuln_n8n_url).")
+    try:
+        with open(cfg["n8n_token_archivo"], encoding="utf-8") as f:
+            token = f.read().strip()
+    except OSError as e:
+        raise Error("No se pudo leer el token de n8n (%s): %s" % (cfg["n8n_token_archivo"], e))
+    if not token:
+        raise Error("El archivo del token de n8n esta vacio: %s" % cfg["n8n_token_archivo"])
+    req = urllib.request.Request(url, data=json.dumps(cuerpo, ensure_ascii=False).encode("utf-8"), method="POST")
+    req.add_header("Content-Type", "application/json; charset=utf-8")
+    req.add_header("Accept", "application/json")
+    req.add_header(cfg["n8n_cabecera"], token)
+    try:
+        with urllib.request.urlopen(req, timeout=cfg["n8n_timeout"]) as r:
+            texto = r.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        try:
+            detalle = e.read().decode("utf-8", "replace").strip().replace("\n", " ")[:300]
+        except OSError:
+            detalle = ""
+        raise Error("n8n respondio %s: %s.%s" % (e.code, PISTAS_N8N.get(e.code, "ver la interfaz de n8n"),
+                                                 " Detalle: " + detalle if detalle else ""))
+    except (urllib.error.URLError, OSError) as e:
+        raise Error("No se pudo llamar a n8n en %s: %s. Revisar que auto01 este encendido, que 11-automatizacion.yml "
+                    "este aplicado y que el firewall de auto01 deje pasar 5678 desde esta maquina." %
+                    (url, getattr(e, "reason", e)))
+    try:
+        respuesta = json.loads(texto)
+        if isinstance(respuesta, str):
+            respuesta = json.loads(respuesta)
+    except ValueError:
+        raise Error("n8n no devolvio JSON: %s" % texto[:200].replace("\n", " "))
+    if not isinstance(respuesta, dict):
+        raise Error("n8n devolvio algo inesperado: %s" % texto[:200].replace("\n", " "))
+    return respuesta
+
+
+def notificar_n8n(cfg, carpeta):
+    ruta = os.path.join(carpeta, "resumen-compacto.json")
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            compacto = json.load(f)
+    except (OSError, ValueError) as e:
+        raise Error("Falta el resumen priorizado en %s (primero: vuln-prioridad priorizar): %s" % (carpeta, e))
+    t0 = time.monotonic()
+    print("Enviando el reporte a n8n (%s). Ollama redacta el resumen: puede tardar uno o dos minutos..." % cfg["n8n_url"])
+    r = llamar_n8n(cfg, compacto)
+    if r.get("estado") != "ok":
+        raise Error("n8n respondio algo inesperado: %s" % json.dumps(r, ensure_ascii=False)[:300])
+    correo, ia = r.get("correo") or {}, r.get("ia") or {}
+    if correo.get("enviado"):
+        print("n8n: correo enviado a %s destinatario(s). Asunto: %s" % (correo.get("destinatarios", "?"), r.get("asunto", "?")))
+    else:
+        print("n8n: correo apagado (auto_ia_correo_activo en false en auto01); el flujo si se ejecuto. Asunto: %s" % r.get("asunto", "?"))
+    if ia.get("usada"):
+        print("Resumen redactado por IA local (%s, %s s):" % (ia.get("modelo", "?"), ia.get("segundos", "?")))
+        for parrafo in str(r.get("resumen", "")).split("\n"):
+            print("  " + parrafo if parrafo.strip() else "")
+    else:
+        print("Sin resumen de IA: %s. El correo lleva igual las cifras y las tablas." % (ia.get("motivo") or "motivo desconocido"))
+    print("Tardó %.0f s." % (time.monotonic() - t0))
+
+
+def cmd_notificar(args, cfg):
+    ruta = ubicar_reporte(cfg, args.reporte)
+    notificar_n8n(cfg, os.path.dirname(os.path.abspath(ruta)))
+
+
+def cmd_probar_n8n(args, cfg):
+    r = llamar_n8n(cfg, {"prueba": True})
+    if r.get("estado") != "prueba":
+        raise Error("n8n respondio algo inesperado a la prueba: %s" % json.dumps(r, ensure_ascii=False)[:300])
+    print("n8n responde: %s (modelo %s, correo %s)." % (r.get("mensaje", "ok"), r.get("modelo", "?"),
+                                                        "activo" if (r.get("correo") or {}).get("activo") else "apagado"))
 
 
 # comandos
@@ -718,7 +816,12 @@ def cmd_semanal(args, cfg):
     ruta = cmd_exportar(args, cfg)
     print()
     carpeta = cmd_priorizar(args, cfg, ruta)
-    if (args.correo or cfg.get("correo_activo")) and not args.sin_correo:
+    if args.sin_correo:
+        return
+    if cfg.get("n8n_activo") and not args.correo:
+        print()
+        notificar_n8n(cfg, carpeta)
+    elif args.correo or cfg.get("correo_activo"):
         print()
         enviar_correo(cfg, carpeta)
 
@@ -747,15 +850,19 @@ def main():
     sub.add_parser("priorizar", parents=[comunes], help="ordenar lo más crítico")
     c = sub.add_parser("cve", parents=[comunes], help="detalle de un CVE del reporte")
     c.add_argument("cve", help="por ejemplo CVE-2024-1086")
-    s = sub.add_parser("semanal", parents=[comunes], help="exportar y priorizar (y enviar el correo si está activo)")
-    s.add_argument("--correo", action="store_true", help="enviar el correo aunque correo_activo sea falso")
-    s.add_argument("--sin-correo", action="store_true", help="no enviar el correo aunque correo_activo sea verdadero")
-    m = sub.add_parser("correo", help="enviar por correo el último reporte priorizado")
+    s = sub.add_parser("semanal", parents=[comunes], help="exportar y priorizar (y avisar por n8n o correo si está activo)")
+    s.add_argument("--correo", action="store_true", help="enviar el correo directo por SMTP aunque n8n esté activo")
+    s.add_argument("--sin-correo", action="store_true", help="no enviar nada (ni n8n ni correo) aunque estén activos")
+    m = sub.add_parser("correo", help="enviar por correo (directo, por SMTP) el último reporte priorizado")
     m.add_argument("--reporte", help="carpeta o archivo del reporte (por defecto el último)")
+    n = sub.add_parser("notificar", help="mandar el último reporte priorizado a n8n (Ollama resume, n8n envía el correo)")
+    n.add_argument("--reporte", help="carpeta o archivo del reporte (por defecto el último)")
+    sub.add_parser("probar-n8n", help="comprobar la red, el token y el flujo de n8n sin generar nada")
     args = p.parse_args()
     try:
         cfg = cargar_config(args.config)
-        {"exportar": cmd_exportar, "priorizar": cmd_priorizar, "cve": cmd_cve, "semanal": cmd_semanal, "correo": cmd_correo}[args.comando](args, cfg)
+        {"exportar": cmd_exportar, "priorizar": cmd_priorizar, "cve": cmd_cve, "semanal": cmd_semanal, "correo": cmd_correo,
+         "notificar": cmd_notificar, "probar-n8n": cmd_probar_n8n}[args.comando](args, cfg)
     except Error as e:
         print("ERROR: %s" % e, file=sys.stderr)
         sys.exit(1)

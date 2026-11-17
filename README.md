@@ -8,7 +8,7 @@ Santiago Cardozo [309364] Claudio Lorenzo [250576]
 
 En el host Windows:
 
-- VirtualBox (sin Extension Pack)
+- VirtualBox
 - Vagrant
 - WSL con Debian, para el repositorio, Ansible Vault y GPG
 
@@ -50,9 +50,11 @@ cp vagrant/{Vagrantfile,config.yaml} /mnt/c/<directorio-vagrant>/
 Las contrasenas (root de cada host, sudo de la cuenta de automatizacion, credenciales
 de servicios) van cifradas en el repositorio con Ansible Vault. La contrasena de vault se guarda mediante GPG
 
-```contrasenas -> cifradas con Ansible Vault en el repo
+```
+contrasenas -> cifradas con Ansible Vault en el repo
 contrasena de Vault -> cifrada con GPG para los dos (en el repo, vault-pass.gpg)
-clave privada GPG -> en el WSL de cada uno de nosotros, protegida con una frase que pusimos```
+clave privada GPG -> en el WSL de cada uno de nosotros, protegida con una frase que pusimos
+```
 
 Asi nada queda en texto plano. Lo unico que tenemos que recordar es la frase de GPG. La contrasena de Vault nadie la sabe, es aleatoria y solo existe
 cifrada.
@@ -100,12 +102,20 @@ vault_password_file = vault-pass.sh
 Como ansible corre en el mismo WSL donde esta la clave privada GPG, el descifrado es
 transparente y no hay que pegar nada a mano
 
-**De momento los playbooks no piden contrasena. Pendiente configurarlo**
+**Que pide al correr un playbook**
+
+Al lanzar un `ansible-playbook` (o cualquier comando que use el vault), ansible ejecuta `vault-pass.sh`, que descifra
+`vault-pass.gpg` con gpg. Si `gpg-agent` no tiene la frase en cache, `pinentry-curses` la pide en la terminal (por eso el
+`GPG_TTY` de arriba). Lo unico que se escribe es la frase de GPG: la contrasena de Vault nadie la conoce ni la tipea. Cuanto
+tarda en volver a pedirla lo define la cache de `gpg-agent` (`default-cache-ttl` y `max-cache-ttl` en
+`~/.gnupg/gpg-agent.conf`; para que la pida siempre, 0 y `gpgconf --kill gpg-agent`). **[verificar]** que esto coincide con
+lo que dejamos en `vault-pass.sh` y en `gpg-agent.conf`, y corregir este parrafo si no (explicacion completa en
+`docs/explicaciones.md`, puntos 3 y 4)
 
 **Secretos de una sola variable**
 
 Los secretos del dominio y de keycloak estan cifrados variable por variable, un archivo por
-secreto (no sirve `ansible-vault view`). La lista completa esta en docs/adr/ADR-008
+secreto (no sirve `ansible-vault view`).
 
 Para leer uno (despues limpiar la pantalla y el historial con `clear; history -c`):
 
@@ -132,7 +142,7 @@ descifrarlo. Tampoco los archivos vault.yml. Hay que empezar de cero:
 1. Generar tu clave GPG
 2. Borrar ansible/vault-pass.gpg y generar uno nuevo cifrado para tu clave
 3. Borrar los archivos cifrados de inventory/host_vars/ (vault.yml y todos los que tengan !vault), no se pueden recuperar
-4. Volver a crear los secretos que hagan falta con ansible-vault, la lista esta en docs/adr/ADR-008
+4. Volver a crear los secretos que hagan falta con ansible-vault
 
 # 2.3 Las vms y las zonas
 
@@ -144,8 +154,7 @@ kc01        app    10.10.10.12   10.10.30.12   keycloak
 srv01       app    10.10.10.21   10.10.30.21   servidor de ejemplo
 srv02       app    10.10.10.22   10.10.30.22   servidor de ejemplo
 wazuh01     soc    10.10.10.31   10.10.20.11   siem (wazuh todo en uno)
-auto01      soc    10.10.10.32   10.10.20.12   automatizacion, n8n, ia (pendiente)
-gvm01       soc    10.10.10.33   10.10.20.13   greenbone (pendiente)
+auto01      soc    10.10.10.32   10.10.20.12   automatizacion: n8n y ollama
 nb01        dmz    10.10.10.41   10.10.40.11   vpn (netbird)
 dns01       dmz    10.10.10.43   10.10.40.12   dns recursivo con dnssec (unbound)
 ```
@@ -157,21 +166,6 @@ Resolucion de nombres:
 
 ```
 cliente -> ipa01 (autoritativo de lab.cdg.uy, reenvia el resto) -> dns01 (recursivo, valida dnssec) -> internet
-```
-
-Estado:
-
-```
-hecho:      hardening de las 9 vms, dns de tres saltos, freeipa (usuarios, hbac, sudo),
-            keycloak (realm cdg federado con freeipa, totp, roles en el token),
-            wazuh (servidor, agentes en todas las vms, eventos de login de ssh, keycloak,
-            kerberos y nftables en el dashboard),
-            docker en bastion01 y nb01 (firewall y kernel preparados, salida de contenedores probada),
-            bastion (jumpserver vinculado a freeipa, permisos por rol: adm.infra y op.soc ven maquinas distintas),
-            vpn (netbird con keycloak y totp; el bastion solo se alcanza con la vpn conectada)
-pendiente:  mfa en jumpserver, casos de uso y respuestas activas de wazuh, vulnerabilidades (wazuh),
-            n8n e ia, threat intel, automatizar la config de netbird, proxy de keycloak en la dmz,
-            congelamiento y redespliegue desde cero
 ```
 
 ---
@@ -186,11 +180,20 @@ Se hace por fuera de vagrant porque no tiene box oficial
    - 2: Internal Network, nombre `dmz`
    - 3: Internal Network, nombre `app`
    - 4: Internal Network, nombre `soc`
-3. El quinto adaptador por consola, porque la gui de virtualbox solo muestra cuatro.
+3. El quinto adaptador por consola, porque la gui de virtualbox solo muestra cuatro. Tiene que ser el adaptador host-only
+   que tiene la IP `10.10.10.1` (la red de gestion). **El numero del nombre (`#2`, `#3`...) cambia de un equipo a otro y
+   cuando se crean o borran adaptadores: no copiarlo, buscarlo.** En PowerShell:
 
 ```
-VBoxManage modifyvm "rtr01" --nic5 hostonly --hostonlyadapter5 "VirtualBox Host-Only Ethernet Adapter #2"
+$vb = "C:\Program Files\VirtualBox\VBoxManage.exe"
+& $vb list hostonlyifs | findstr /r "^Name: ^IPAddress:"
+#   esperado: un "Name: VirtualBox Host-Only Ethernet Adapter #N" seguido de "IPAddress: 10.10.10.1"
+& $vb modifyvm "rtr01" --nic5 hostonly --hostonlyadapter5 "VirtualBox Host-Only Ethernet Adapter #N"
 ```
+
+   En un equipo nuevo ese adaptador todavia no existe: crearlo y darle la IP (`& $vb hostonlyif create`, y despues
+   `& $vb hostonlyif ipconfig "<Name>" --ip 10.10.10.1 --netmask 255.255.255.0`). Vagrant reutiliza el adaptador que ya
+   tiene la red `10.10.10.0/24` (**[verificar]** en un equipo nuevo). El adaptador **no lleva gateway**: `10.10.10.254` es la salida de las VM, no la del equipo.
 
 4. Cargar la ISO, cambiar la contrasena de root
 5. Asignar interfaces:
@@ -211,7 +214,9 @@ VBoxManage modifyvm "rtr01" --nic5 hostonly --hostonlyadapter5 "VirtualBox Host-
    - Firewall > Aliases: crear NET_MGMT, NET_SOC, NET_APP, NET_DMZ, NET_MAQUETA, los SRV_* y los PORTS_*
    - Firewall > Rules: en OPT1, OPT2 y OPT3, las tres reglas NTP, salida web y DNS
 9. Recargar los alias con Firewall > Aliases > Actions > Update
-10. Guardar un backup del router en `firewall/opnsense/`
+10. Guardar un backup del router en `firewall/opnsense/` (exportado el 16/11/2026; repetirlo cada vez que se toque una regla)
+11. Pendientes recomendados: el plugin `os-wazuh-agent` (logs del router en wazuh) y Suricata en modo ids
+    docs/explicaciones.md punto 9)
 
 **Ojo con el punto 8**: las tres reglas van en las TRES interfaces. Si a alguna zona le
 falta la de salida web o la de DNS, los hosts de esa zona no bajan paquetes y el error
@@ -251,14 +256,16 @@ kc01 lleva 4096 de ram en config.yaml (keycloak y postgresql en el mismo host)
 
 Desde WSL, en la carpeta ansible del repo:
 
-La primera vez o despues de recrear maquinas, hay que indicar el puerto 22: las vms
-nuevas todavia no tienen el puerto 7664 (elegido por nosotros) configurado
+No hace falta indicar el puerto: una vm nueva responde por el 22 y una endurecida por el 7664 (elegido por
+nosotros), y el playbook detecta cual (no usar `-e ansible_port`). El 01 endurece y ademas instala Wazuh (el
+servidor en wazuh01 y el agente en las demas):
 
 ```bash
-ansible-playbook playbooks/01-hardening-base.yml -e ansible_port=22
+ansible-playbook playbooks/01-hardening-base.yml
+ansible-playbook playbooks/01-hardening-base.yml --limit srv02   # una sola maquina
 ```
 
-De ahi en mas, sin el `-e`:
+De ahi en mas, lo mismo:
 
 ```bash
 ansible-playbook playbooks/01-hardening-base.yml
@@ -294,35 +301,49 @@ en las 9 maquinas. Esa salida va a docs/evidencias/
 Con las vms recien creadas, en este orden. Cada uno depende del anterior:
 
 ```bash
-ansible-playbook playbooks/01-hardening-base.yml -e ansible_port=22   # el -e solo la primera vez
+ansible-playbook playbooks/01-hardening-base.yml   # hardening y Wazuh (servidor y agentes)
 ansible-playbook playbooks/04-identidad.yml
-ansible-playbook playbooks/06-keycloak.yml
-ansible-playbook playbooks/07-wazuh.yml
+ansible-playbook playbooks/06-keycloak.yml   # incluye las respuestas activas de Wazuh, que necesitan Keycloak
 ansible-playbook playbooks/08-contenedores.yml
 ansible-playbook playbooks/09-bastion.yml
-ansible-playbook playbooks/10-vpn.yml --tags netbird
-# ... pasos manuales en el dashboard de netbird (ver mas abajo), despues:
-ansible-playbook playbooks/10-vpn.yml --tags netbird-agente
+ansible-playbook playbooks/10-vpn.yml
+ansible-playbook playbooks/11-automatizacion.yml   # n8n, ollama y el flujo del reporte (descarga el modelo: lento, fuera de la demostracion)
+ansible-playbook playbooks/12-vulnerabilidades.yml   # despues del 11: comprueba que el webhook de n8n responde
+ansible-playbook playbooks/13-wazuh-acceso.yml
+ansible-playbook playbooks/10-vpn.yml --tags netbird-config   # despues del primer ingreso de adm.infra (ver abajo)
 ```
 
 - **01**: hardening de las 9 vms, incluye el dns recursivo (dns01)
+  Incluye wazuh: el servidor todo en uno en wazuh01 (reglas propias, decodificadores y respuestas activas
+  declaradas) y el agente en las demas vms, con la verificacion desde el manager. La instalacion del servidor tarda
+  unos 10 minutos, no cortarla. El playbook 07 ya no existe
 - **04**: freeipa (servidor y clientes), usuarios, grupos, hbac, sudo y la cuenta de servicio de keycloak
 - **06**: keycloak (java, postgresql, certificado de la ca de freeipa) y el realm cdg: federacion con freeipa, roles y totp. Tambien reemplaza a `kcadmin` por cuentas permanentes
-- **07**: wazuh (servidor todo en uno, agentes en las demas vms y verificacion desde el manager). La
-  instalacion del servidor tarda unos 10 minutos, no cortarla
-- **08**: docker en bastion01 y nb01, los hosts de contenedores, con la prueba de que el firewall local y docker
+- **08**: docker en bastion01, nb01 y auto01, los hosts de contenedores, con la prueba de que el firewall local y docker
   conviven. Requiere haber aplicado antes el 01 con `firewall_docker` y `sysctl_reenvio` en los host_vars
 - **09**: el bastion. Primero las cuentas `jms-admin` y `jms-operador` en todas las maquinas y despues jumpserver:
   instalacion, certificado de la ca de freeipa, https, enlace ldap, maquinas, grupos y permisos. Al final
-  comprueba por la api que adm.infra ve las 10 maquinas y op.soc las 3 del soc. Tarda varios minutos la primera vez
-- **10**: la vpn, en dos tandas. `--tags netbird` levanta el servidor en nb01 (netbird, dashboard y caddy, con
-  certificado de la ca de freeipa). Despues hay pasos MANUALES en el dashboard (secciones de abajo) y recien
-  entonces `--tags netbird-agente`, que une bastion01 a la vpn con una clave de configuracion. Con el 10
-  aplicado, el bastion solo se alcanza con la vpn conectada
+  comprueba por la api que adm.infra ve las 9 maquinas y op.soc las 2 del soc. Tarda varios minutos la primera vez
+- **10**: la vpn completa, en un solo comando y sin pasos manuales: el servidor de netbird en nb01 (netbird, dashboard
+  y caddy, con certificado de la ca de freeipa), su configuracion por la api (duenio, usuarios de servicio y tokens,
+  keycloak como proveedor de identidades, grupos, claves de configuracion, politicas), el agente de bastion01, wazuh01 e
+  ipa01 y el token de la respuesta activa de wazuh. Con el 10 aplicado, el bastion, la interfaz de wazuh y la de freeipa
+  solo se alcanzan con la vpn conectada. **Dos pasos para cerrar el ingreso con correo**: el 10 deja la vpn
+  funcionando con ese ingreso todavia abierto; `adm.infra` entra una vez por keycloak, el reconciliador lo promueve a
+  administrador en un par de minutos, y `10-vpn.yml --tags netbird-config` cierra el ingreso local (solo Keycloak)
+- **11**: n8n y ollama en auto01, en contenedores aislados, y el flujo «Reporte de vulnerabilidades» (webhook, ollama y
+  correo), que se carga y publica por la cli de n8n sin tocar la web y se prueba con una llamada al webhook.
+  Segunda corrida: changed=0. `--tags flujo` recarga solo el flujo
+- **12**: el reporte de vulnerabilidades priorizado en wazuh01: usuario de solo lectura en el indexador, la herramienta
+  `vuln-prioridad` y el temporizador semanal (lunes 07:00). Comprueba que el flujo de n8n responde y genera el primer
+  reporte, que recorre toda la cadena: wazuh, kev y epss, n8n, ollama y el correo. Solo el primero:
+  `-e vuln_forzar_reporte=true` genera otro
+- **13**: acceso al dashboard de wazuh con cuentas nominadas de freeipa, solo para `grp-op-soc`. Si algo falla,
+  restaura la configuracion original del indexador
 
 Los playbooks 02, 03 y 05 son operaciones puntuales, no forman parte del despliegue (seccion 10)
 
-**Antes del 04, 06 y 07** tienen que existir los secretos (se crean a mano una sola vez, ver 2.2) y las
+**Antes del 04, 06, 11, 12 y 13** tienen que existir los secretos (se crean a mano una sola vez, ver 2.2) y las
 versiones de keycloak y java con su checksum en `inventory/host_vars/kc01/keycloak.yml`:
 
 ```bash
@@ -370,19 +391,16 @@ done
 
 **Secretos de la vpn (una sola vez)**
 
-Desde `ansible/`. La contrasena del dueno y su hash bcrypt tienen que salir de la misma contrasena (el servidor
-guarda el campo tal cual como hash). Hace falta `htpasswd` (apache2-utils). Cada comando se pega por separado:
+Desde `ansible/`. En Vault van solo estos cinco. Lo demas (los tokens de netbird y la clave del bastion) lo genera la
+automatizacion y queda en archivos de solo root en nb01, no hay que crear ni guardar nada a mano. Cada comando se pega
+por separado:
 
 ```bash
 d=inventory/host_vars/nb01
 openssl rand -base64 32 | tr -d '\n' | ansible-vault encrypt_string --stdin-name netbird_store_key  > $d/netbird_store_key.yml
 openssl rand -base64 32 | tr -d '\n' | ansible-vault encrypt_string --stdin-name netbird_cookie_key > $d/netbird_cookie_key.yml
 tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 32 | ansible-vault encrypt_string --stdin-name netbird_auth_secret > $d/netbird_auth_secret.yml
-
-PW=$(tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 24)
-printf %s "$PW" | ansible-vault encrypt_string --stdin-name netbird_owner_password > $d/netbird_owner_password.yml
-printf %s "$(htpasswd -nbBC 10 '' "$PW" | tr -d ':\n')" | ansible-vault encrypt_string --stdin-name netbird_owner_password_hash > $d/netbird_owner_password_hash.yml
-unset PW
+tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 24 | ansible-vault encrypt_string --stdin-name netbird_owner_password > $d/netbird_owner_password.yml
 
 tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 40 \
   | ansible-vault encrypt_string --stdin-name netbird_keycloak_client_secret \
@@ -393,24 +411,62 @@ Las imagenes del servidor y del dashboard se fijan por resumen en `inventory/hos
 (se obtienen con `docker image ls --digests` en nb01, despues de que el servidor las haya bajado una vez):
 `netbird_imagen_servidor: "netbirdio/netbird-server@sha256:..."` y `netbird_imagen_dashboard: "netbirdio/dashboard@sha256:..."`
 
-**Pasos manuales en el dashboard de netbird (despues de `10-vpn.yml --tags netbird`)**
+**Secretos de wazuh, vulnerabilidades y automatizacion (una sola vez)**
 
-Se entra a https://vpn.lab.cdg.uy como dueno local (`admin@lab.cdg.uy`, contrasena `netbird_owner_password`). En este
-orden, porque las restricciones de acceso van al final:
+Desde `ansible/`. El de la cuenta de servicio de wazuh en freeipa va en ipa01 (13); el del lector del indexador, en wazuh01
+(12); los de n8n, en auto01 (11). El hash de la contrasena de n8n sale de `htpasswd` (paquete `apache2-utils`).
 
-1. Settings, Identity Providers: agregar Keycloak como Generic OIDC (client id `netbird`, secreto
-   `netbird_keycloak_client_secret`, issuer `https://sso.lab.cdg.uy/realms/cdg`). Comparar la Redirect URL que muestra
-   con `https://vpn.lab.cdg.uy/oauth2/callback`
-2. En una ventana privada, entrar con `adm.infra` por Keycloak (pide totp) y despues con `op.soc`. Quedan esperando aprobacion
-3. Como dueno: aprobarlos, `adm.infra` como Admin y `op.soc` como User
-4. Access Control, Policies: eliminar la politica Default (todos con todos)
-5. Settings, Groups: activar la sincronizacion de grupos (claim `groups`) y la propagacion de grupos a los dispositivos.
-   Dejar VACIA la lista de grupos permitidos: deja afuera al dueno local y bloquea el dashboard
-6. Crear el grupo `bastion`, y en Setup Keys una clave reutilizable (5 usos, 30 dias, sin ephemeral peers ni extra DNS labels)
-   con el grupo automatico `bastion`. Guardarla en Vault: `netbird_setup_key` en `inventory/host_vars/bastion01/`
-7. Access Control: dos politicas, `admins-al-bastion` (`grp-adm-infra` hacia `bastion`, tcp 443 y 2222) y
-   `soc-al-bastion-web` (`grp-op-soc` hacia `bastion`, tcp 443). Sin controles de postura
-8. Correr `10-vpn.yml --tags netbird-agente` y revocar la clave de configuracion
+```bash
+tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 24 | ansible-vault encrypt_string --stdin-name ipa_cuenta_wazuh_password \
+  > inventory/host_vars/ipa01/ipa_cuenta_wazuh_password.yml
+tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 24 | ansible-vault encrypt_string --stdin-name vuln_lector_password \
+  > inventory/host_vars/wazuh01/vuln_lector_password.yml
+
+d=inventory/host_vars/auto01
+openssl rand -hex 32 | tr -d '\n' | ansible-vault encrypt_string --stdin-name n8n_encryption_key > $d/n8n_encryption_key.yml
+read -rs -p "Contrasena del duenio de n8n (12 o mas, con mayuscula, minuscula y numero): " P; echo
+printf %s "$P" | ansible-vault encrypt_string --stdin-name n8n_owner_password > $d/n8n_owner_password.yml
+printf %s "$P" | htpasswd -niBC 12 "" | tr -d ':\n' | ansible-vault encrypt_string --stdin-name n8n_owner_password_hash > $d/n8n_owner_password_hash.yml; unset P
+# token del webhook del flujo de vulnerabilidades: lo usan n8n (auto01) y vuln-prioridad (wazuh01, lo lee de hostvars)
+tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 40 | ansible-vault encrypt_string --stdin-name n8n_webhook_token > $d/n8n_webhook_token.yml
+```
+
+El correo del reporte lo envia **n8n** y es opcional (apagado por defecto: el flujo corre igual y `vuln-prioridad` muestra
+el resumen de la ia en pantalla). Para activarlo: en `inventory/host_vars/auto01/vulnerabilidades.yml` poner
+`auto_ia_correo_activo: true`, `auto_ia_correo_usuario` y `auto_ia_correo_para` (lista), y crear el secreto
+`auto_ia_correo_clave` (la contrasena de aplicacion de Gmail, con la verificacion en dos pasos activada):
+
+```bash
+read -rs -p "Contrasena de aplicacion de Gmail: " P; echo
+printf %s "$P" | ansible-vault encrypt_string --stdin-name auto_ia_correo_clave > inventory/host_vars/auto01/auto_ia_correo_clave.yml; unset P
+```
+
+auto01 esta en la zona soc: **opnsense tiene que permitir el puerto 587 hacia internet desde 10.10.20.0/24** (el rol lo
+comprueba antes de cargar el flujo). Los umbrales y el calendario del reporte son variables del rol `vuln_prioridad`. 
+El envio directo desde wazuh01 (`vuln_correo_*`) sigue existiendo, pero es excluyente con el de n8n
+
+**Que hace `10-vpn.yml` solo (antes eran pasos manuales en el dashboard)**
+
+1. Inicializa la instancia por `POST /api/setup` (el servidor arranca con `NB_SETUP_PAT_ENABLED=true` y sin duenio en su
+   configuracion) y crea al duenio `admin@lab.cdg.uy` con `netbird_owner_password`
+2. Con el token que devuelve crea dos usuarios de servicio con su token de 365 dias: `automatizacion` (el que usa la propia
+   automatizacion) y `wazuh-ra` (el de la respuesta activa de wazuh). Los guarda en `/etc/netbird/automatizacion/` de nb01
+3. Agrega a keycloak como proveedor de identidades (oidc) y deja los ajustes de la cuenta: sincronizacion de grupos con el
+   claim `groups`, propagacion de grupos a los dispositivos, grupos permitidos (`grp-adm-infra` y `grp-op-soc`), sin
+   aprobacion manual de usuarios y vencimiento de la sesion de los dispositivos a las 8 horas
+4. Crea los grupos `bastion`, `wazuh` e `ipa`, las claves de configuracion de bastion01, wazuh01 e ipa01 (quedan en `claves/`) y
+   elimina la politica Default
+5. Crea las politicas por rol, `admins-al-bastion` (tcp 443 y 2222), `soc-al-bastion-web` (tcp 443), `soc-a-wazuh` (tcp 443,
+   solo `grp-op-soc`) y `admins-a-ipa` (tcp 443, solo `grp-adm-infra`), en cuanto existen los
+   grupos `grp-adm-infra` y `grp-op-soc`. Los crea netbird cuando entra por primera vez alguien con ese rol; un
+   temporizador (`netbird-reconciliar.timer`, cada 2 minutos) completa las politicas apenas aparecen
+6. Une bastion01, wazuh01 e ipa01 a la vpn con su clave, y copia a wazuh01 el token de `wazuh-ra`
+7. Verifica cada pieza y comprueba que netbird tenga una sola cuenta (ver "no olvidarse")
+8. Cierra el ingreso con correo y contrasena (solo Keycloak) **cuando ya hay una persona administradora que entro por
+   Keycloak**: si todavia no la hay, avisa y lo deja abierto
+
+Si hay que empezar de cero con netbird: `docker compose down -v` en `/opt/netbird` de nb01 y volver a correr el 10. Los
+tokens y claves viejos se descartan solos
 
 Comprobar que no falta ningun secreto (sin salida = estan todos):
 
@@ -426,14 +482,20 @@ for v in jumpserver_admin_password jumpserver_clave_admin jumpserver_clave_opera
   ansible bastion01 -m debug -a "var=$v" | grep -q "NOT DEFINED" && echo "FALTA: $v"
 done
 ansible ipa01 -m debug -a "var=ipa_cuenta_jumpserver_password" | grep -q "NOT DEFINED" && echo "FALTA: ipa_cuenta_jumpserver_password"
-for v in netbird_auth_secret netbird_store_key netbird_cookie_key netbird_owner_password netbird_owner_password_hash; do
+for v in netbird_auth_secret netbird_store_key netbird_cookie_key netbird_owner_password; do
   ansible nb01 -m debug -a "var=$v" | grep -q "NOT DEFINED" && echo "FALTA: $v"
 done
 ansible kc01 -m debug -a "var=netbird_keycloak_client_secret" | grep -q "NOT DEFINED" && echo "FALTA: netbird_keycloak_client_secret"
+ansible kc01 -m debug -a "var=keycloak_ra_client_secret" | grep -q "NOT DEFINED" && echo "FALTA: keycloak_ra_client_secret"
+ansible ipa01 -m debug -a "var=ipa_cuenta_wazuh_password" | grep -q "NOT DEFINED" && echo "FALTA: ipa_cuenta_wazuh_password"
+ansible wazuh01 -m debug -a "var=vuln_lector_password" | grep -q "NOT DEFINED" && echo "FALTA: vuln_lector_password"
+for v in n8n_encryption_key n8n_owner_password n8n_owner_password_hash n8n_webhook_token; do
+  ansible auto01 -m debug -a "var=$v" | grep -q "NOT DEFINED" && echo "FALTA: $v"
+done
 ```
 
 La segunda corrida de cada playbook tiene que dar changed=0. La unica excepcion es la primera del 06:
-muestra dos changed en "Crear el realm" a proposito (docs/adr/ADR-019)
+muestra dos changed en "Crear el realm" a proposito
 
 # 5.2 Verificar cada etapa
 
@@ -448,7 +510,7 @@ ansible srv01 -m shell -a "curl -m 10 -s -o /dev/null -w '%{http_code}\n' https:
 ```
 
 ```bash
-# wazuh: los 10 agentes Active, el 000 (manager) incluido
+# wazuh: los agentes Active (9 entradas con el 000, que es el manager)
 ansible wazuh01 -b -m shell -a "/var/ossec/bin/agent_control -l"
 
 # puertos de wazuh01 desde otra vm: abiertos 1514 1515 443, cerrados 55000 9200
@@ -456,6 +518,20 @@ for p in 1514 1515 443 55000 9200; do ansible srv01 -m shell -a "timeout 5 bash 
 ```
 
 Siempre `-m 10` en los curl, si el firewall descarta el paquete el comando queda colgado
+
+```bash
+# vpn: el estado completo contra lo declarado, y la cuenta unica
+ansible nb01 -b -m shell -a "/usr/local/sbin/netbird-reconciliar verificar --deseado /etc/netbird/automatizacion/deseado.json"
+
+# vulnerabilidades: ultimo reporte priorizado (como el usuario del servicio)
+ansible wazuh01 -b -m shell -a "sudo -u vulnprio vuln-prioridad priorizar --top 5"
+
+# n8n: red, token y flujo publicado (no envia nada). Esperado: "n8n responde: ... (modelo qwen2.5:3b, correo activo|apagado)"
+ansible wazuh01 -b -m shell -a "sudo -u vulnprio vuln-prioridad probar-n8n"
+
+# acceso a wazuh: la cache de autenticacion del indexador debe ser de 1 minuto, no 0
+ansible wazuh01 -b -m shell -a "grep ttl_minutes /etc/wazuh-indexer/opensearch.yml"
+```
 
 Reglas y decodificadores propios de wazuh: en wazuh01, `sudo /var/ossec/bin/wazuh-logtest` y pegar una
 linea real del journal. Si un evento no tiene regla que lo convierta en alerta no aparece en el
@@ -472,6 +548,15 @@ dashboard, y el fallo es silencioso
 ssh-keygen -f ~/.ssh/known_hosts -R <ip>
 ```
 
+- **`ansible all -m ping` da timeout en todas las VM** (paso a paso, 16/11/2026): el equipo perdio la IP del adaptador
+  host-only y las VM habian quedado conectadas a otro adaptador. En PowerShell: `ipconfig` tiene que mostrar `10.10.10.1`
+  en el adaptador de la red de gestion (si aparece `169.254.x.x`, esta sin IP:
+  `New-NetIPAddress -InterfaceAlias "<nombre del adaptador>" -IPAddress 10.10.10.1 -PrefixLength 24`, como administrador),
+  y `& $vb showvminfo <vm> --machinereadable | findstr hostonlyadapter` tiene que dar el mismo adaptador en las 10 VM
+  (`hostonlyadapter5` en `rtr01`, `hostonlyadapter2` en las demas). Para moverlas en caliente:
+  `& $vb controlvm <vm> nic5 hostonly "<Name>"` (`nic2` en las de Vagrant). Comprobar con
+  `Test-NetConnection 10.10.10.254 -Port 443` (`TcpTestSucceeded : True`) y, en WSL, `ansible all -m ping`. Un timeout en
+  las 9 VM a la vez es de red del equipo; si fuera el puerto o la clave de una sola, daria `refused` o error de autenticacion
 - **Handlers de Ansible**: si una tarea falla, los handlers pendientes se descartan y el
   servicio queda con la configuracion vieja
 - **Secretos**: nada de contrasenas en el repositorio sin cifrar
@@ -485,58 +570,92 @@ ssh-keygen -f ~/.ssh/known_hosts -R <ip>
   vuelve con la hora vieja y se la pasa a todas
 - **Backup del router**: cada vez que se toca una regla o un alias, exportar y commitear
 - **SSH**: puerto 7664. El 22 solo desde la red nat (vagrant) y la estacion del admin. Entre vms no se
-  puede hacer ssh, solo desde la estacion del admin y bastion01 (docs/adr/ADR-009)
+  puede hacer ssh, solo desde la estacion del admin y bastion01
 - **Encendido diario**: con VBoxManage, no con `vagrant up` ni `vagrant reload` sobre maquinas ya
-  hardenizadas, sshd las penaliza y vagrant se queda esperando (docs/adr/ADR-009)
+  hardenizadas, sshd las penaliza y vagrant se queda esperando
 - **Secretos nuevos**: se crean a mano una vez y se commitean cifrados. Uno olvidado se descubre al
-  desplegar (docs/adr/ADR-008)
+  desplegar
 - **Dns**: las vms resuelven por ipa01, que reenvia a dns01. Si ipa01 cae no resuelven nombres, pero
   siguen entrando por ip
 - **Java y keycloak no se actualizan con apt**: subir la version y el checksum en keycloak.yml y volver a
-  correr el 06 (docs/adr/ADR-012)
+  correr el 06
 - **Un puerto de servicio que cambia**: cambiar tambien la regla del firewall local y probar desde otro
-  host, desde el mismo host no se nota (docs/adr/ADR-010)
+  host, desde el mismo host no se nota 
 - **Totp**: cada vez que se recrea el realm de keycloak se pierden los totp registrados, hay que
   enrolar de nuevo
 - **Keycloak, administradores**: si se recrea la base de keycloak vuelve a existir `kcadmin` y el 06 lo
   reemplaza de nuevo. Las contrasenas iniciales de las cuentas personales vuelven a ser temporales y hay
-  que reconfigurar el totp de cada una (docs/adr/ADR-019)
+  que reconfigurar el totp de cada una
 - **Wazuh, instalacion**: el asistente tarda unos 10 minutos en VirtualBox y los ASYNC POLL con
-  finished=False son normales. Cortar ansible no mata el proceso remoto (docs/adr/ADR-020)
+  finished=False son normales. Cortar ansible no mata el proceso remoto
 - **Wazuh, agentes**: misma version que el manager y se enrolan en serie. Si el manager lista uno como
   Unknown se reenrola: `manage_agents -r <id>` en wazuh01, vaciar `/var/ossec/etc/client.keys` en el
-  agente y correr el 07 con `--tags wazuh-agente`
+  agente y correr `01-hardening-base.yml --limit <host> --tags wazuh-agente`
 - **Wazuh, reglas propias**: se validan con `wazuh-analysisd -t` antes de reiniciar el manager. Probar
-  siempre con wazuh-logtest y una linea real (docs/adr/ADR-020)
+  siempre con wazuh-logtest y una linea real. Se despliegan desde la plantilla
+  `cdg_rules.xml.j2` con `template`, **no con `copy`**: con `copy` las variables (franja horaria, umbrales) no se
+  reemplazan y quedan los valores de la plantilla. Aplicar un cambio: `01-hardening-base.yml --tags wazuh`
+- **Wazuh, reglas de sudo (100430 a 100433)**: son excluyentes a proposito (exitoso 7, contrasena incorrecta 9, no
+  autorizado 10, cuenta de automatizacion 3): Wazuh no garantiza el orden entre reglas hermanas. Las reglas del bastion
+  (100440 y 100441, `wazuh_bastion_cuentas`) registran con nivel bajo el ingreso de `jms-admin` (adm.infra) y de
+  `jms-operador` (op.soc) a cada maquina
+- **Wazuh, franja horaria**: la regla 100410 corta la vpn de las cuentas administrativas en la franja `00:00-07:00`
+  (hora de wazuh01). Para la defensa se cambia en `wazuh_horario_*` y despues hay que **devolverla**
+- **Wazuh, acceso al dashboard**: cuentas nominadas de freeipa, solo `grp-op-soc`, solo por la vpn. La cache de
+  autenticacion del indexador es de **1 minuto**: con 0 el dashboard se rompe ("Requests are disabled"). La cuenta
+  interna `admin` queda de emergencia
+- **FreeIPA y Wazuh, solo por la vpn**: el 443 de ipa01 y de wazuh01 solo se acepta desde `100.64.0.0/10`. FreeIPA se
+  abre por su nombre completo: en el archivo `hosts` de Windows `ipa01.lab.cdg.uy` apunta a la direccion de **ipa01 en la
+  vpn**, no a `10.10.10.11`. Acceso de emergencia: sumar `10.10.10.1/32` al origen del 443 en el `firewall.yml` del host y
+  correr `01-hardening-base.yml --limit <host> --tags firewall`
+- **Firewall y netbird**: los hosts con netbird (ipa01, wazuh01, bastion01) llevan `firewall_conservar_tablas: true` para
+  que recargar el firewall reemplace solo su tabla y no borre las reglas de netbird (igual que en los hosts con docker)
+- **Vulnerabilidades**: `vuln-prioridad` se corre como el usuario del servicio (`sudo -u vulnprio`), no como root: los
+  archivos del reporte tienen que ser de ese usuario. Sin salida a internet usa la cache de KEV y EPSS (la salida lo
+  dice); sin cache no marca KEV ni EPSS
+- **n8n y ollama**: la clasificacion del reporte **no usa ia** (regla fija, explicable). La ia (ollama, dentro de n8n) solo
+  redacta un resumen en prosa, y n8n lo descarta si inventa un CVE, un equipo o una cifra o si no esta en espanol: el
+  correo sale igual con las tablas. El flujo se carga por la cli de n8n (`import:credentials`, `import:workflow` y
+  `publish:workflow`) con el json por la entrada estandar: ningun secreto pasa por un archivo. Lentos (descargan unos
+  2 GB): fuera del camino de la demostracion
 - **Wazuh, contrasenas**: las del indexador y la api las genera el asistente y estan en
   `/root/wazuh-install-files.tar` de wazuh01, no en Vault
 - **Docker, firewall**: los hosts con contenedores declaran `firewall_docker`, `sysctl_reenvio` y las subredes
   de docker (la red por defecto 172.17.0.0/16 incluida) en sus host_vars. Sin eso un contenedor no tiene
-  salida: los descartes se ven con `journalctl -k | grep nft-reenvio-descartado` (docs/adr/ADR-021)
+  salida: los descartes se ven con `journalctl -k | grep nft-reenvio-descartado`
 - **Docker, puertos publicados**: no pasan por la cadena input, su origen se controla en
-  `firewall_docker_publicados` (docs/adr/ADR-010)
+  `firewall_docker_publicados`
 - **JumpServer, se entra por el nombre**: `https://bastion.lab.cdg.uy`. Por la ip muestra "Configuration file
   has problems" antes de mirar la contrasena (DOMAINS). Hace falta la linea `10.10.10.42 bastion.lab.cdg.uy`
-  en el archivo hosts de windows (docs/adr/ADR-022)
+  en el archivo hosts de windows
 - **JumpServer, nginx**: si se recrea el nucleo y no el contenedor web, nginx responde 502 hasta recargarlo
   (`docker exec jms_web nginx -s reload`). El rol ya lo hace tras cada cambio de configuracion
 - **JumpServer, certificado**: certmonger no emite nada si ya hay un certificado en la ruta (el instalador deja
   uno autofirmado `CN=localhost`). El rol lo descarta y espera a que el emisor sea la ca de freeipa
 - **JumpServer, pendiente**: el segundo factor (mfa) del bastion. Antes de activarlo hay que cambiar como el
-  rol se autentica contra la api, o el 09 deja de funcionar (docs/adr/ADR-022)
-- **VPN, dashboard a mano**: el proveedor keycloak, las aprobaciones, los grupos, las politicas y la clave de
-  configuracion se hacen en el dashboard y no estan automatizados. Hay que seguir los pasos de arriba en orden
-  (docs/adr/ADR-023)
-- **VPN, grupos permitidos**: dejar vacia la lista de "allow groups" de la sincronizacion de grupos. Con grupos el
-  dueno local queda afuera y el dashboard queda cargando para siempre
-- **VPN, dueno de netbird**: solo se crea con la base de datos vacia y su contrasena va como hash bcrypt. Para
-  corregirlo: `docker compose down -v` en /opt/netbird de nb01 y volver a correr `10-vpn.yml --tags netbird`
+  rol se autentica contra la api, o el 09 deja de funcionar
+- **VPN, ingreso solo por Keycloak**: el 10 cierra el ingreso con correo y contrasena cuando ya hay un administrador que
+  entro por Keycloak. Para volver a abrirlo: `netbird_login_local_activo: true` y `10-vpn.yml --tags netbird-config`
+- **VPN, nada a mano**: toda la configuracion de netbird la hace `10-vpn.yml` por la api. Si hace
+  falta tocar algo, se cambia la variable en el rol `netbird_config` y se vuelve a correr; un cambio hecho a mano en el
+  dashboard lo corrige la proxima corrida (y el temporizador, para las politicas)
+- **VPN, una sola cuenta**: con `/api/setup` netbird puede dejar la cuenta sin dominio y entonces cada persona que entra
+  por keycloak recibe una cuenta propia (discusion 7202 de netbird, version 0.76.3). El rol lo corrige antes del primer
+  ingreso y despues comprueba que haya una sola cuenta
+- **VPN, grupos de keycloak**: `grp-adm-infra` y `grp-op-soc` NO se crean a mano. Un grupo propio con ese nombre impide que
+  netbird agregue a las personas. Los crea netbird cuando entra la primera persona con ese rol
+- **VPN, grupos permitidos**: el duenio local no tiene grupos, asi que con grupos permitidos no puede abrir el panel
+  (la automatizacion usa su token, que no pasa por esa comprobacion). Para recuperar el panel: `netbird_grupos_permitidos: []`
+  y reiniciar la base
+- **VPN, duenio de netbird**: se crea por `/api/setup` solo mientras no existe ninguna cuenta. Para corregirlo:
+  `docker compose down -v` en /opt/netbird de nb01 y volver a correr el 10
 - **VPN, proxy**: es caddy y no nginx. nginx 1.22 retiene las cabeceras gRPC y el cliente nunca conecta. El rol lo
   verifica con una llamada gRPC de prueba
 - **VPN, primer registro**: si un cliente queda en "Connecting" o `netbird status` se cuelga, reiniciar el servicio
   (`systemctl restart netbird` en linux, `Restart-Service netbird` en windows). Los registros del cliente estan en
   /var/log/netbird/client.log (linux) y C:\ProgramData\Netbird\client.log (windows)
-- **VPN, clave de configuracion**: se revoca despues del primer registro. Un redespliegue necesita una nueva
+- **VPN, tokens**: duran 365 dias y el temporizador los renueva 30 dias antes de que venzan. El de `wazuh-ra` se copia a
+  wazuh01: despues de una renovacion hay que volver a correr `10-vpn.yml --tags netbird-ra`
 
 
 ---
@@ -551,8 +670,11 @@ ssh-keygen -f ~/.ssh/known_hosts -R <ip>
 6. `password_policy` - politica de contrasenas de las cuentas locales
 7. `dns_recursivo` - unbound con dnssec, solo en dns01
 
-Despues, en el 04: `freeipa_server`, `freeipa_client` y `freeipa_dominio`, en ese orden. En el 06:
-`keycloak` y `keycloak_realm`. En el 07: `wazuh_server` y `wazuh_agent`. En el 08: `docker_host`. En el 09: `cuentas_bastion` (todos los hosts) y `jumpserver`. En el 10: `netbird_server` (nb01) y `netbird_agente` (bastion01).
+En el mismo 01, despues del hardening: `wazuh_server` (wazuh01) y `wazuh_agent` (las demas). Despues, en el 04:
+`freeipa_server`, `freeipa_client` y `freeipa_dominio`, en ese orden. En el 06: `keycloak`, `keycloak_realm` y `wazuh_ra`
+(las respuestas activas). En el 08: `docker_host`. En el 09: `cuentas_bastion` (todos los hosts) y `jumpserver`. En el 10:
+`netbird_server` y `netbird_config` (nb01) y `netbird_agente` (bastion01, wazuh01 e ipa01). En el 11: `auto_ia` (auto01).
+En el 12: `vuln_prioridad` (wazuh01). En el 13: `wazuh_ldap` (wazuh01).
 
 Si se aplica el firewall antes que base, el host queda aislado: la ruta todavia apunta
 al NAT y el firewall bloquea esa interfaz.
@@ -564,8 +686,6 @@ al NAT y el firewall bloquea esa interfaz.
 ```
 ansible/          playbooks, roles e inventario
 ansible/scripts/  rotacion de contrasenas (root de cada host, admin de freeipa)
-docs/adr/         decisiones de arquitectura y por que se tomaron
-docs/evidencias/  salidas de comandos que respaldan el informe
 firewall/opnsense/ backup de la configuracion del firewall
 vagrant/          Vagrantfile y config.yaml
 gpg/              claves publicas nuestras
@@ -577,7 +697,7 @@ gpg/              claves publicas nuestras
 
 ```
 adm.infra   grp-adm-infra   ssh a todos los hosts, sudo con su contrasena
-op.soc      grp-op-soc      ssh solo a wazuh01, auto01 y gvm01, sin sudo
+op.soc      grp-op-soc      ssh solo a wazuh01 y auto01 (las maquinas del soc), sin sudo
 ```
 
 Los dos grupos son de freeipa y de ahi salen tambien los roles de keycloak.
@@ -613,7 +733,7 @@ conviene sacar la ca
 
 **Administradores de keycloak**
 
-`kcadmin` ya no existe: el 06 lo reemplaza en la primera corrida (docs/adr/ADR-019). Quedan tres cuentas
+`kcadmin` ya no existe: el 06 lo reemplaza en la primera corrida. Quedan tres cuentas
 locales en el realm master, todas con el rol admin:
 
 - `santiago.cardozo` y `claudio.lorenzo`: personas. La contrasena inicial es temporal, en el primer
@@ -637,24 +757,37 @@ cero crea una ca nueva: antes de importarla hay que quitar la anterior (esta en 
 
 Tambien hace falta en el archivo hosts de windows `10.10.10.41 vpn.lab.cdg.uy` y `10.10.10.12 sso.lab.cdg.uy`. El
 cliente se conecta con `netbird up --management-url https://vpn.lab.cdg.uy`: se abre el navegador, se ingresa con la
-cuenta de freeipa (keycloak pide el totp) y el equipo aparece en Peers en https://vpn.lab.cdg.uy
+cuenta de freeipa (keycloak pide el totp) y el equipo aparece en Peers en https://vpn.lab.cdg.uy. La pantalla de
+ingreso ofrece **solo Keycloak** (no hay ingreso con correo y contrasena)
+
+**FreeIPA desde Windows (solo con la vpn, solo `adm.infra`)**
+
+1. Conectar la vpn como `adm.infra` y agregar al archivo hosts la direccion de **ipa01 en la vpn** (Peers o `netbird status`
+   en ipa01): `100.x.x.x ipa01.lab.cdg.uy`. FreeIPA solo responde por su nombre completo
+2. Abrir `https://ipa01.lab.cdg.uy` e ingresar con `adm.infra`. Ni `adm.infra` ni `op.soc` tienen privilegios de
+   administracion en freeipa. Con `op.soc` conectado no llega, y sin la vpn `https://10.10.10.11` no responde
 
 **JumpServer (bastion)**
 
 1. Conectar la vpn (ver arriba) y agregar al archivo hosts de windows la direccion del bastion en la vpn, la que figura
-   en Peers del dashboard de netbird (hoy `100.117.17.139 bastion.lab.cdg.uy`). El bastion no se alcanza sin la vpn
+   en Peers del dashboard de netbird o en `netbird status` (`100.x.x.x bastion.lab.cdg.uy`; **cambia en cada
+   despliegue desde cero**). El bastion no se alcanza sin la vpn
 2. Abrir `https://bastion.lab.cdg.uy` e ingresar con la cuenta de freeipa: `adm.infra` o `op.soc`
    (contrasenas `ipa_pwd_adm_infra` e `ipa_pwd_op_soc`). En el espacio de trabajo aparecen los nodos
-   Infraestructura y SOC: `adm.infra` ve las 10 maquinas y `op.soc` las 3 del soc
+   Infraestructura y SOC: `adm.infra` ve las 9 maquinas (con `jms-admin`, con sudo) y `op.soc` las 2 del soc (con
+   `jms-operador`, sin sudo). El playbook 09 lo cuenta al final
 3. Por linea de comandos: `ssh -p 2222 adm.infra@bastion.lab.cdg.uy`
 4. `admin` es la cuenta local de emergencia (contrasena `jumpserver_admin_password`). No ve maquinas: administra
    jumpserver desde la consola de administracion
 
-**Wazuh desde Windows**
+**Wazuh desde Windows (solo con la vpn, solo `op.soc`)**
 
-1. Agregar `10.10.10.31 wazuh01.lab.cdg.uy` al mismo archivo hosts
+1. Conectar la vpn como `op.soc` y agregar al archivo hosts la direccion de wazuh01 en la vpn (Peers o `netbird status`):
+   `100.x.x.x wazuh01.lab.cdg.uy`. Sin la vpn, `https://10.10.10.31` no responde, y con `adm.infra` conectado tampoco llega
 2. Abrir `https://wazuh01.lab.cdg.uy`. El certificado es autofirmado, el navegador avisa
-3. Usuario `admin`. La contrasena la genera el asistente de instalacion:
+3. Ingresar con la cuenta de freeipa de `op.soc` (cuenta nominada: queda atribuida a la persona). Una cuenta de freeipa
+   que no es de `grp-op-soc` es rechazada
+4. El usuario `admin` queda de emergencia (no se usa en el dia a dia). La contrasena la genera el asistente de instalacion:
 
 ```bash
 ansible wazuh01 -b -m shell -a "tar -O -xf /root/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt | grep -A1 \"indexer_username: 'admin'\""
@@ -679,22 +812,31 @@ git add inventory/host_vars/ipa01/ipa_admin_password.yml
 ```
 
 **Actualizar paquetes**: `ansible-playbook playbooks/03-actualizaciones.yml`. Reinicia las vms que lo
-necesiten y hay que correrlo antes de greenbone. No actualiza java, keycloak ni los agentes de wazuh
+necesiten. No actualiza java, keycloak ni los agentes de wazuh
 
 **Wazuh**: para subir de version, primero el manager y despues los agentes (el rol toma la version del
 manager; en los agentes el paquete esta retenido y el 03 no los toca). El manager y el indexador no
-estan retenidos, ver docs/adr/ADR-012
+estan retenidos
+
+**Reporte de vulnerabilidades**: corre solo los lunes a las 07:00 en wazuh01. A mano:
+`sudo -u vulnprio vuln-prioridad semanal --sin-correo`, y despues `priorizar --top 10` o `cve CVE-AAAA-NNNN`. Los reportes
+quedan en `/var/lib/vuln-prioridad/reportes/` (se conservan 8). Sin hallazgos: los agentes todavia no enviaron su
+inventario, esperar y repetir. Para mandar el ultimo reporte a n8n (ollama redacta el resumen y n8n
+envia el correo): `sudo -u vulnprio vuln-prioridad notificar`. Si falla, `systemctl status vuln-prioridad.service` en
+wazuh01 y las ejecuciones en la interfaz de n8n (`http://auto01.lab.cdg.uy:5678`, desde la red de gestion)
+
+**Cambiar una regla o un umbral de Wazuh**: editar la variable `wazuh_*` en `inventory/host_vars/wazuh01/wazuh.yml` y
+correr `01-hardening-base.yml --tags wazuh`. Probar con `wazuh-logtest`
 
 **JumpServer, dar mas maquinas a un rol**: con `admin`, en la consola de administracion: Autorizacion,
 Permisos de activos, editar `op-soc-soc` y agregar el activo (o moverlo al nodo SOC desde Activos). Rige al
 instante pero no queda en el repositorio: hay que reflejarlo en `jumpserver_permisos` y en el HBAC de freeipa
 (`freeipa_dominio`), o se pierde al redesplegar. El rol solo crea lo que falta, no actualiza lo existente
-(docs/adr/ADR-022)
 
 **NetBird, subir de version o renovar el certificado**: para el servidor, cambiar el resumen de la imagen en
 `inventory/host_vars/nb01/netbird.yml` y correr `10-vpn.yml --tags netbird`. El certificado del proxy se vuelve a emitir
 solo cuando faltan menos de 30 dias, al volver a correr ese mismo playbook. Para ver el estado de la red:
-`netbird status` en bastion01 y Peers en el dashboard (docs/adr/ADR-023)
+`netbird status` en bastion01 y Peers en el dashboard
 
 **Recrear las vms**
 
@@ -703,3 +845,5 @@ solo cuando faltan menos de 30 dias, al volver a correr ese mismo playbook. Para
 3. `vagrant up`
 4. Seccion 5.1. Los secretos y los checksums ya estan en el repo, no se vuelven a crear. Los totp de
    keycloak si se pierden
+5. Despues del 10, que `adm.infra` y `op.soc` entren una vez a la vpn y volver a correr
+   `10-vpn.yml --tags netbird-config` (cierra el ingreso con correo y completa las politicas por rol)

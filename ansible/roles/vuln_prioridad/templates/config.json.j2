@@ -22,5 +22,10 @@
   'correo_clave_archivo': vuln_dir_config ~ '/correo.clave',
   'correo_desde': vuln_correo_desde,
   'correo_para': vuln_correo_para,
-  'correo_asunto': vuln_correo_asunto
+  'correo_asunto': vuln_correo_asunto,
+  'n8n_activo': vuln_n8n_activo | bool,
+  'n8n_url': vuln_n8n_url,
+  'n8n_cabecera': vuln_n8n_cabecera,
+  'n8n_token_archivo': vuln_dir_config ~ '/n8n.token',
+  'n8n_timeout': vuln_n8n_timeout | int
 } | to_nice_json }}
