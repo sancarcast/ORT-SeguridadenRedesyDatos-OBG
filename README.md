@@ -325,7 +325,7 @@ ansible-playbook playbooks/10-vpn.yml --tags netbird-config   # despues del prim
   instalacion, certificado de la ca de freeipa, https, enlace ldap, maquinas, grupos y permisos. Al final
   comprueba por la api que adm.infra ve las 9 maquinas y op.soc las 2 del soc. Tarda varios minutos la primera vez
 - **10**: la vpn completa, en un solo comando y sin pasos manuales: el servidor de netbird en nb01 (netbird, dashboard
-  y caddy, con certificado de la ca de freeipa), su configuracion por la api (duenio, usuarios de servicio y tokens,
+  y caddy, con certificado de la ca de freeipa), su configuracion por la api (dueño, usuarios de servicio y tokens,
   keycloak como proveedor de identidades, grupos, claves de configuracion, politicas), el agente de bastion01, wazuh01 e
   ipa01 y el token de la respuesta activa de wazuh. Con el 10 aplicado, el bastion, la interfaz de wazuh y la de freeipa
   solo se alcanzan con la vpn conectada. **Dos pasos para cerrar el ingreso con correo**: el 10 deja la vpn
@@ -424,7 +424,7 @@ tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 24 | ansible-vault encrypt_strin
 
 d=inventory/host_vars/auto01
 openssl rand -hex 32 | tr -d '\n' | ansible-vault encrypt_string --stdin-name n8n_encryption_key > $d/n8n_encryption_key.yml
-read -rs -p "Contrasena del duenio de n8n (12 o mas, con mayuscula, minuscula y numero): " P; echo
+read -rs -p "Contrasena del dueño de n8n (12 o mas, con mayuscula, minuscula y numero): " P; echo
 printf %s "$P" | ansible-vault encrypt_string --stdin-name n8n_owner_password > $d/n8n_owner_password.yml
 printf %s "$P" | htpasswd -niBC 12 "" | tr -d ':\n' | ansible-vault encrypt_string --stdin-name n8n_owner_password_hash > $d/n8n_owner_password_hash.yml; unset P
 # token del webhook del flujo de vulnerabilidades: lo usan n8n (auto01) y vuln-prioridad (wazuh01, lo lee de hostvars)
@@ -447,8 +447,8 @@ El envio directo desde wazuh01 (`vuln_correo_*`) sigue existiendo, pero es exclu
 
 **Que hace `10-vpn.yml` solo (antes eran pasos manuales en el dashboard)**
 
-1. Inicializa la instancia por `POST /api/setup` (el servidor arranca con `NB_SETUP_PAT_ENABLED=true` y sin duenio en su
-   configuracion) y crea al duenio `admin@lab.cdg.uy` con `netbird_owner_password`
+1. Inicializa la instancia por `POST /api/setup` (el servidor arranca con `NB_SETUP_PAT_ENABLED=true` y sin dueño en su
+   configuracion) y crea al dueño `admin@lab.cdg.uy` con `netbird_owner_password`
 2. Con el token que devuelve crea dos usuarios de servicio con su token de 365 dias: `automatizacion` (el que usa la propia
    automatizacion) y `wazuh-ra` (el de la respuesta activa de wazuh). Los guarda en `/etc/netbird/automatizacion/` de nb01
 3. Agrega a keycloak como proveedor de identidades (oidc) y deja los ajustes de la cuenta: sincronizacion de grupos con el
@@ -644,10 +644,10 @@ ssh-keygen -f ~/.ssh/known_hosts -R <ip>
   ingreso y despues comprueba que haya una sola cuenta
 - **VPN, grupos de keycloak**: `grp-adm-infra` y `grp-op-soc` NO se crean a mano. Un grupo propio con ese nombre impide que
   netbird agregue a las personas. Los crea netbird cuando entra la primera persona con ese rol
-- **VPN, grupos permitidos**: el duenio local no tiene grupos, asi que con grupos permitidos no puede abrir el panel
+- **VPN, grupos permitidos**: el dueño local no tiene grupos, asi que con grupos permitidos no puede abrir el panel
   (la automatizacion usa su token, que no pasa por esa comprobacion). Para recuperar el panel: `netbird_grupos_permitidos: []`
   y reiniciar la base
-- **VPN, duenio de netbird**: se crea por `/api/setup` solo mientras no existe ninguna cuenta. Para corregirlo:
+- **VPN, dueño de netbird**: se crea por `/api/setup` solo mientras no existe ninguna cuenta. Para corregirlo:
   `docker compose down -v` en /opt/netbird de nb01 y volver a correr el 10
 - **VPN, proxy**: es caddy y no nginx. nginx 1.22 retiene las cabeceras gRPC y el cliente nunca conecta. El rol lo
   verifica con una llamada gRPC de prueba
