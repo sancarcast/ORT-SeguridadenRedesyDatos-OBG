@@ -14,9 +14,9 @@ En el presente repositorio se expone la solucion de una infraestructura endureci
 6. [Acceso administrativo seguro (VPN y bastión)](#6-acceso-administrativo-seguro-vpn-y-bastión)
 7. [Monitoreo, detección y respuesta (Wazuh)](#7-monitoreo-detección-y-respuesta-wazuh)
 8. [Gestión de vulnerabilidades (reporte priorizado, n8n y Ollama)](#8-gestión-de-vulnerabilidades-reporte-priorizado-n8n-y-ollama)
-9. [Operación: cambios en vivo, verificaciones y notas](#9-operación-cambios-en-vivo-verificaciones-y-notas)
-10. [Problemas encontrados](#10-problemas-encontrados)
-11. [Conclusiones](#11-conclusiones)
+9. [Problemas enfrentados](#9-problemas-enfrentados)
+10. [Conclusiones](#10-conclusiones)
+11. [Uso de IA](#11-uso-de-ia)
 
 ---
 
@@ -939,13 +939,13 @@ Desarrollar
 
 ---
 
-## 11. Conclusiones
+## 10. Conclusiones
 
 Desarrollar
 
 ---
 
-## 12. Uso de AI
+## 11. Uso de IA
 
 Desarrollar
 
