@@ -152,7 +152,7 @@ clave privada GPG            ─► solo en el WSL de cada integrante, protegida
 - Los secretos que genera la propia automatización (tokens de la VPN, claves de configuración, la clave SSH del bastión) no van al repositorio: quedan en archivos de solo root en la máquina que los usa.
 - Los checksums de las descargas (instalador de Wazuh, clave del repositorio de Docker, instalador de JumpServer, distribución de Keycloak y de Java) están fijados en el inventario; el playbook no continúa si no coinciden.
 
-![Alt text](evidencias/02-vault.png)
+![Alt text](evidencias/3.3-vault.png)
 
 ---
 ## 4. Hardening de las máquinas
@@ -217,8 +217,8 @@ abre lo que está declarado.
 - **Máquinas con Docker o con el agente de la VPN** (`bastion01`, `nb01`, `auto01`, `ipa01`, `wazuh01`). Docker y NetBird agregan sus propias reglas al firewall; un `flush ruleset` las borraría. En esas máquinas el rol reemplaza **solo su tabla** (`inet filter`) en lugar de vaciar todo (`firewall_docker` y `firewall_conservar_tablas`). En `forward`, los contenedores tienen una regla de salida y las reglas de los puertos publicados filtran por origen *después* de la traducción de Docker(`ct original proto-dst ... ct status dnat`), que es lo que hace que «443 solo desde la VPN» valga también para los contenedores.
 - **Dos capas para lo sensible.** El acceso a Wazuh, FreeIPA y el bastión se restringe en la política de la VPN (quién llega) y en el firewall de cada servidor (nadie llega por otro camino). Ver sección 6.
 
-> 4.3-srv1
-> 4.3-wazuh
+![Alt text](evidencias/4.3-nftrules-srv01.png)
+![Alt text](evidencias/4.3-nftrules-wazuh.png)
 
 ### 4.4 SSH (`ssh_hardening`)
 
@@ -242,8 +242,8 @@ La configuración sale de una plantilla (`roles/ssh_hardening/templates/sshd_con
 - **AlmaLinux.** El puerto nuevo se etiqueta en SELinux (`ssh_port_t`) para que `sshd` pueda usarlo.
 - **Puerto 22.** `sshd` sigue escuchando en el 22 y el firewall lo admite solo desde la estación del administrador: es el camino por el que se entra mediante Vagrant a una máquina recién creada, antes de endurecerla.
 
-> 4.4-sshconfig
-> 4.4-shdenied
+![Alt text](evidencias/4.4-sshconfig.png)
+![Alt text](evidencias/4.4-sshdenied.png)
 
 ### 4.5 Auditoría (`auditd`)
 
@@ -272,8 +272,8 @@ Otros ajustes (`/etc/audit/auditd.conf`):
 - **Ruleset inmutable** (`-e 2`, que bloquea cambios hasta el próximo reinicio): está implementado y desactivado en el laboratorio (`auditd_ruleset_inmutable: false`) para poder seguir ajustando reglas.
 - Se retiran los rulesets de ejemplo de la distribución para que no se mezclen con los propios.
 
-> 4.5-auditctl
-> 4.5-auditctl-enabled
+![Alt text](evidencias/4.5-auditctl.png)
+![Alt text](evidencias/4.5-auditctl-enabled.png)
 
 ### 4.6 Parámetros del kernel y módulos (`sysctl_hardening`)
 
@@ -345,8 +345,8 @@ El router no usa estos roles. Su configuración es manual y está documentada en
 2. **Endurecer**: `ansible-playbook playbooks/01-hardening-base.yml --limit srv02`.
 3. **Endurecida**: agente de Wazuh activo, firewall con reglas, `auditd` con las reglas de MITRE, SSH sin `root` y por otro puerto, política de contraseñas y parámetros del kernel aplicados; la máquina aparece como agente *Active* en el panel de Wazuh.
 
-> 4.11-vanila
-> 4.11-hardenizada
+![Alt text](evidencias/4.11-vanila.png)
+![Alt text](evidencias/4.11-hardenizada.png)
 
 ---
 ## 5. Gestión de identidad y acceso (FreeIPA y Keycloak)
@@ -833,8 +833,6 @@ Detecta el ingreso **exitoso** de una cuenta administrativa (`adm.infra`, `santi
 Los scripts validan lo que reciben (usuario con formato válido, duración acotada), registran cada decisión en
 `/var/ossec/logs/active-responses.log` y las credenciales que usan están en archivos de solo `root` en `wazuh01`. La declaración de los comandos se agrega a `ossec.conf` y se **valida antes de reiniciar**.
 
-> *Qué mostrar:* la alerta de la regla `100400` en el dashboard (*Threat Hunting > Events*, filtro `rule.id: 100400`), con los eventos de fallo de `sshd`/Keycloak/Kerberos que la originaron y el origen.
-
 ![Alt text](evidencias/7.5-wazuh-respuesta100420.png)
 ![Alt text](evidencias/7.5-wazuh-respuesta100410.png)
 
@@ -924,8 +922,6 @@ El correo incluye: totales por prioridad, el resumen de la IA (si pasó la revis
 ![Alt text](evidencias/8.3-auto01-workflow.png)
 
 ![Alt text](evidencias/8.3-auto01-mail.png)
-
-> *Qué mostrar:* *Executions* en n8n con la ejecución correcta, o el flujo con los nodos en verde.
 
 ---
 
