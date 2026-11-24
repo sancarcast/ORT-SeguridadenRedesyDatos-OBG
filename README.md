@@ -835,6 +835,7 @@ Los scripts validan lo que reciben (usuario con formato válido, duración acota
 
 ![Alt text](evidencias/7.5-wazuh-respuesta100420.png)
 ![Alt text](evidencias/7.5-wazuh-respuesta100410.png)
+![Alt text](evidencias/7.5-wazuh-respuesta100400.png)
 
 ### 7.6 Acceso al panel de Wazuh con cuentas nominadas (rol `wazuh_ldap`, playbook 13)
 
