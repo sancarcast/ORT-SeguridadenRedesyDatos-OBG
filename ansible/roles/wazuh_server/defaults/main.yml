@@ -19,7 +19,7 @@ wazuh_ra_reglas_sesiones: "{{ [100410] + ([100411] if wazuh_horario_fin_de_seman
 wazuh_ra_sesiones_netbird: true
 
 # Franja horaria en la que el ingreso de una cuenta administrativa es una alerta
-wazuh_horario_desde: "00:00"
+wazuh_horario_desde: "22:00"
 wazuh_horario_hasta: "07:00"
 
 # true: tambien es alerta cualquier ingreso en sabado o domingo

@@ -10,6 +10,20 @@
 #  Identidad del host
 # -------------------------------------------------------------
 
+# Resolucion minima de arranque. Va ANTES del cambio de nombre: apenas cambia el hostname, sudo intenta
+# resolverlo y, si no esta en /etc/hosts, espera al DNS (en una vainilla, 20 s o mas)
+# y Ansible se rinde a los 12 s.
+- name: Publicar la resolucion minima de arranque en /etc/hosts
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} MAQUETA CDG (gestionado por Ansible, rol base)"
+    block: |
+      {% for h in (groups['ipa_servidores'] + [inventory_hostname]) | unique | sort %}
+      {{ hostvars[h].ansible_host }} {{ h }}.{{ base_dominio }} {{ h }}
+      {% endfor %}
+    state: "{{ 'present' if base_manage_hosts_file else 'absent' }}"
+  tags: [base, identidad]
+
 - name: Establecer el nombre del host
   ansible.builtin.hostname:
     name: "{{ inventory_hostname }}.{{ base_dominio }}"
@@ -21,18 +35,6 @@
     path: /etc/hosts
     regexp: '^127\.0\.1\.1\s'
     state: absent
-  tags: [base, identidad]
-
-# Resolucion minima de arranque
-- name: Publicar la resolucion minima de arranque en /etc/hosts
-  ansible.builtin.blockinfile:
-    path: /etc/hosts
-    marker: "# {mark} MAQUETA CDG (gestionado por Ansible, rol base)"
-    block: |
-      {% for h in (groups['ipa_servidores'] + [inventory_hostname]) | unique | sort %}
-      {{ hostvars[h].ansible_host }} {{ h }}.{{ base_dominio }} {{ h }}
-      {% endfor %}
-    state: "{{ 'present' if base_manage_hosts_file else 'absent' }}"
   tags: [base, identidad]
 
 # -------------------------------------------------------------

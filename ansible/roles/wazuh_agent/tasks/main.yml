@@ -122,6 +122,31 @@
   register: wazuh_claves
   tags: [wazuh-agente]
 
+# Una maquina recreada (vagrant destroy + up) llega sin clave pero con el mismo nombre, y el manager
+# todavia guarda el registro de la anterior: rechaza el enrolamiento por "Duplicate agent name".
+# Si esta maquina no tiene clave, cualquier registro con su nombre en el manager es de una
+# instalacion anterior, asi que se retira antes de enrolar. Con clave local no se toca nada.
+- name: Buscar el registro anterior de este agente en el manager
+  ansible.builtin.shell:
+    cmd: "awk -v n='{{ wazuh_agente_nombre }}' '$2 == n {print $1}' /var/ossec/etc/client.keys"
+  delegate_to: wazuh01
+  register: wazuh_registro_anterior
+  changed_when: false
+  when: not wazuh_claves.stat.exists or wazuh_claves.stat.size == 0
+  tags: [wazuh-agente]
+
+- name: Quitar el registro anterior de este agente en el manager
+  ansible.builtin.command:
+    argv:
+      - /var/ossec/bin/manage_agents
+      - -r
+      - "{{ item }}"
+  delegate_to: wazuh01
+  loop: "{{ wazuh_registro_anterior.stdout_lines | default([]) }}"
+  when: not wazuh_claves.stat.exists or wazuh_claves.stat.size == 0
+  throttle: 1
+  tags: [wazuh-agente]
+
 - name: Enrolar el agente en el manager
   ansible.builtin.command:
     argv:

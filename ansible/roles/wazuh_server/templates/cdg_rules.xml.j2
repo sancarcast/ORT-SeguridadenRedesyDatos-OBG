@@ -88,9 +88,9 @@
     Caso de uso 1: ataque de credenciales entre servicios
   -->
   <rule id="100400" level="10" frequency="{{ wazuh_fb_cruzada_intentos }}" timeframe="{{ wazuh_fb_cruzada_ventana }}">
-    <if_matched_group>authentication_failed</if_matched_group>
+    <if_matched_sid>100202</if_matched_sid>
     <same_source_ip />
-    <description>Ataque de credenciales: 5 o mas fallos de autenticacion desde $(srcip) en 2 minutos entre sshd, Keycloak y Kerberos</description>
+    <description>Fuerza bruta contra Kerberos: 5 o mas fallos de preautenticacion desde $(srcip) en 2 minutos</description>
     <mitre>
       <id>T1110</id>
     </mitre>
