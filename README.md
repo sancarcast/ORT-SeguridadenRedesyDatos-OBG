@@ -14,9 +14,11 @@ En el presente repositorio se expone la solucion de una infraestructura endureci
 6. [Acceso administrativo seguro (VPN y bastión)](#6-acceso-administrativo-seguro-vpn-y-bastión)
 7. [Monitoreo, detección y respuesta (Wazuh)](#7-monitoreo-detección-y-respuesta-wazuh)
 8. [Gestión de vulnerabilidades (reporte priorizado, n8n y Ollama)](#8-gestión-de-vulnerabilidades-reporte-priorizado-n8n-y-ollama)
-9. [Problemas enfrentados](#9-problemas-enfrentados)
-10. [Conclusiones](#10-conclusiones)
-11. [Uso de IA](#11-uso-de-ia)
+9. [Operación: cambios en vivo, verificaciones y notas](#9-operación-cambios-en-vivo-verificaciones-y-notas)
+10. [Problemas encontrados](#10-problemas-encontrados)
+11. [Conclusiones](#11-conclusiones)
+
+![Alt text](evidencias/diagrama-completo.png)
 
 ---
 
@@ -41,7 +43,7 @@ La red está segmentada en cuatro zonas. El router/firewall **OPNsense (`rtr01`)
 distintas: OPNsense decide qué zona habla con cuál, y nftables decide qué entra y qué sale de cada máquina.
                           
 
-> diagrama-basico.png
+![Alt text](evidencias/diagrama-basico.png)
 
 
 | Máquina | SO | Zona | IP de gestión | IP de zona | Función |
@@ -93,8 +95,8 @@ Configuración:
 8. Para el reporte de vulnerabilidades por correo, la zona SOC necesita además salir al puerto 587 (SMTP con STARTTLS) hacia internet
    (sección 8.3).
 
-> 01-interfaces.png
-> 01-aliases.png
+![Alt text](evidencias/01-interfaces.png)
+![Alt text](evidencias/01-aliases.png)
 
 ---
 
@@ -134,8 +136,6 @@ Orden de despliegue (cada playbook depende del anterior):
 
 Los playbooks 02 (contraseñas de root), 03 (actualizaciones) y 05 (contraseña de `admin` de FreeIPA) son operaciones puntuales.
 
-> *Qué mostrar:* el resumen final (`PLAY RECAP`) de la **segunda** corrida de `01-hardening-base.yml` con `changed=0` en las 9 máquinas.
-
 ### 3.3 Secretos: dos capas
 
 Ninguna contraseña está en texto plano en el repositorio.
@@ -152,7 +152,7 @@ clave privada GPG            ─► solo en el WSL de cada integrante, protegida
 - Los secretos que genera la propia automatización (tokens de la VPN, claves de configuración, la clave SSH del bastión) no van al repositorio: quedan en archivos de solo root en la máquina que los usa.
 - Los checksums de las descargas (instalador de Wazuh, clave del repositorio de Docker, instalador de JumpServer, distribución de Keycloak y de Java) están fijados en el inventario; el playbook no continúa si no coinciden.
 
-> *Qué mostrar:* un archivo de `inventory/host_vars/<host>/` abierto (se ve el bloque `!vault |` cifrado) y el comando
+![Alt text](evidencias/02-vault.png)
 
 ---
 ## 4. Hardening de las máquinas
@@ -217,8 +217,8 @@ abre lo que está declarado.
 - **Máquinas con Docker o con el agente de la VPN** (`bastion01`, `nb01`, `auto01`, `ipa01`, `wazuh01`). Docker y NetBird agregan sus propias reglas al firewall; un `flush ruleset` las borraría. En esas máquinas el rol reemplaza **solo su tabla** (`inet filter`) en lugar de vaciar todo (`firewall_docker` y `firewall_conservar_tablas`). En `forward`, los contenedores tienen una regla de salida y las reglas de los puertos publicados filtran por origen *después* de la traducción de Docker(`ct original proto-dst ... ct status dnat`), que es lo que hace que «443 solo desde la VPN» valga también para los contenedores.
 - **Dos capas para lo sensible.** El acceso a Wazuh, FreeIPA y el bastión se restringe en la política de la VPN (quién llega) y en el firewall de cada servidor (nadie llega por otro camino). Ver sección 6.
 
-> *Qué mostrar:* en `srv02` (o `wazuh01`), `sudo nft list ruleset` con la política `drop` en `input`/`forward` y las reglas de SSH;
-> y en `wazuh01` la línea del 443 aceptado solo desde `100.64.0.0/10`.
+> 4.3-srv1
+> 4.3-wazuh
 
 ### 4.4 SSH (`ssh_hardening`)
 
@@ -242,8 +242,8 @@ La configuración sale de una plantilla (`roles/ssh_hardening/templates/sshd_con
 - **AlmaLinux.** El puerto nuevo se etiqueta en SELinux (`ssh_port_t`) para que `sshd` pueda usarlo.
 - **Puerto 22.** `sshd` sigue escuchando en el 22 y el firewall lo admite solo desde la estación del administrador: es el camino por el que se entra mediante Vagrant a una máquina recién creada, antes de endurecerla.
 
-> *Qué mostrar:* `sudo sshd -T | grep -E "^(port|permitrootlogin|passwordauthentication|authenticationmethods|allowgroups|ciphers)"` en
-> una máquina endurecida, y un intento de `ssh root@<ip> -p 7664` rechazado.
+> 4.4-sshconfig
+> 4.4-shdenied
 
 ### 4.5 Auditoría (`auditd`)
 
@@ -272,7 +272,8 @@ Otros ajustes (`/etc/audit/auditd.conf`):
 - **Ruleset inmutable** (`-e 2`, que bloquea cambios hasta el próximo reinicio): está implementado y desactivado en el laboratorio (`auditd_ruleset_inmutable: false`) para poder seguir ajustando reglas.
 - Se retiran los rulesets de ejemplo de la distribución para que no se mezclen con los propios.
 
-> *Qué mostrar:* `sudo auditctl -l | head -30` (reglas con sus claves `-k T1003.008-...`) y `sudo auditctl -s` con `enabled 1`.
+> 4.5-auditctl
+> 4.5-auditctl-enabled
 
 ### 4.6 Parámetros del kernel y módulos (`sysctl_hardening`)
 
@@ -303,7 +304,7 @@ Cubre las cuentas **locales**. Se instala `libpam-pwquality` y se configura:
 
 La caducidad no se aplica a los usuarios `root` ni a `vagrant`, tampoco a las cuentas ya existentes salvo que se pida (`password_aplicar_a_existentes`). Al finalizar, el rol **prueba** la política: pasa una contraseña débil (`password123`) por `pwscore` y muestra que se rechaza.
 
-> *Qué mostrar:* `grep -E "^(PASS_|UMASK|ENCRYPT)" /etc/login.defs`, `cat /etc/security/pwquality.conf` y `echo password123 | pwscore`.
+![Alt text](evidencias/4.7-pwdpolicy.png)
 
 ### 4.8 DNS recursivo con DNSSEC (`dns_recursivo`, solo `dns01`)
 
@@ -324,8 +325,8 @@ cualquier máquina ──► ipa01 (autoritativo de lab.cdg.uy; reenvía el rest
 - **Por qué `ipa01` no valida DNSSEC.** FreeIPA se instala con `--no-dnssec-validation` y `--forward-policy only`: reenvía todo a `dns01`, que es quien valida. La validación está en un solo lugar y no se repite.
 - **Verificación.** Al terminar el rol comprueba que `dns01` resuelve un nombre público, que **rechaza** un dominio con firma inválida y que acepta uno con firma válida.
 
-> *Qué mostrar:* en `dns01`, `dig @127.0.0.1 +dnssec internetsociety.org` (con el indicador `ad`) y `dig @127.0.0.1 +dnssec
-> dnssec-failed.org` (firma rota, debe responder `SERVFAIL`); o el resumen que imprime el propio playbook al final del rol.
+![Alt text](evidencias/4.8-dnssec.png)
+![Alt text](evidencias/4.8-servfail.png)
 
 ### 4.9 Agente de Wazuh y envío de registros
 
@@ -344,8 +345,8 @@ El router no usa estos roles. Su configuración es manual y está documentada en
 2. **Endurecer**: `ansible-playbook playbooks/01-hardening-base.yml --limit srv02`.
 3. **Endurecida**: agente de Wazuh activo, firewall con reglas, `auditd` con las reglas de MITRE, SSH sin `root` y por otro puerto, política de contraseñas y parámetros del kernel aplicados; la máquina aparece como agente *Active* en el panel de Wazuh.
 
-> *Qué mostrar:* dos capturas del mismo comando (`sudo nft list ruleset`, `sudo sshd -T | grep -E "^(port|permitrootlogin)"`):
-> una con `srv02` vainilla y otra con `srv02` endurecida. Y `srv02` como agente *Active* en Wazuh.
+> 4.11-vanila
+> 4.11-hardenizada
 
 ---
 ## 5. Gestión de identidad y acceso (FreeIPA y Keycloak)
@@ -410,7 +411,7 @@ La instalación tarda varios minutos, corre en segundo plano (`async`) y, si fal
 - Tras instalar, el rol **fija en la dirección de gestión** los registros `ipa01` e `ipa-ca` (para evitar publicar la de la zona de servicio por defecto), y vuelve a fijar el reenviador y la política `only`.
 - Al final verifica que los servicios estén `RUNNING` (`ipactl status`), que resuelva el nombre interno y que resuelva un nombre externo **a través de `dns01`**.
 
-> *Qué mostrar:* `ipactl status` (todos los servicios `RUNNING`) y `dig @127.0.0.1 +short ipa01.lab.cdg.uy` en `ipa01`; o el resumen final del playbook 04.
+![Alt text](evidencias/5.1-ipactl.png)
 
 #### 5.1.2 Enrolamiento de las máquinas (rol `freeipa_client`)
 
@@ -458,11 +459,9 @@ Al terminar, el rol **prueba** las reglas con `ipa hbactest` y falla si el resul
 | `op.soc` → `srv01` por `sshd` | **Denegado** |
 | `op.soc` → `wazuh01` con `sudo` | **Denegado** |
 
-> *Qué mostrar:* en la interfaz web de FreeIPA (entrando por la VPN como `adm.infra`): *Identity > Users* y *Groups*, y *Policy >
-> Host-Based Access Control* con las dos reglas y `allow_all` deshabilitada; o la salida de `ipa hbacrule-find` y `ipa sudorule-show adm-infra-sudo`
-
-> *Qué mostrar:* el fragmento del playbook 04 con las cinco pruebas de `hbactest` (permitido/denegado como corresponde), o
-> `ipa hbactest --user=op.soc --host=srv01.lab.cdg.uy --service=sshd` con `Access granted: False`.
+![Alt text](evidencias/5.1-ipausers.png)
+![Alt text](evidencias/5.1-ipagroups.png)
+![Alt text](evidencias/5.1-ipapolicy.png)
 
 #### 5.1.5 Política de contraseñas y bloqueo del dominio
 
@@ -482,7 +481,7 @@ Aplica a todas las cuentas de FreeIPA (a diferencia de la sección 4.7, que es s
 - **Registros.** Para cada máquina: un registro `A` con la dirección de gestión (y su `PTR`) y otro `<máquina>.zona` con la dirección de su zona. Y un alias `sso` → `kc01`, que es el nombre público de Keycloak (`sso.lab.cdg.uy`).
 - **Cuentas de servicio** (en `cn=sysaccounts`, solo para que una aplicación pueda *buscar* usuarios; no son personas ni pueden iniciar sesión en máquinas): `uid=keycloak` (la usa Keycloak), `uid=jumpserver` (sección 6.2) y `uid=wazuh` (sección 7.6). Cada una con contraseña propia y guardada en Vault.
 
-> *Qué mostrar:* `ipa dnsrecord-find lab.cdg.uy` (o la pantalla *Network Services > DNS*) con los registros de las máquinas y el CNAME `sso`.
+![Alt text](evidencias/5.1-dnsrecords.png)
 
 #### 5.1.7 Cómo entran las personas por SSH
 
@@ -504,7 +503,7 @@ Keycloak **26.8.0** se instala desde la distribución oficial en `/opt/keycloak`
 - **Verificación final.** Espera a que Keycloak responda **por su nombre público** y comprueba que el emisor (*issuer*) y el certificado sean los esperados.
 - **Cuenta temporal.** En el primer arranque Keycloak crea una cuenta administradora temporal (`kcadmin`); la cual se reemplaza en el paso 5.2.5.
 
-> *Qué mostrar:* el navegador en `https://sso.lab.cdg.uy` mostrando el candado y el certificado (emisor: la CA de FreeIPA), o `curl -v https://sso.lab.cdg.uy/realms/cdg/.well-known/openid-configuration` (el `issuer`).
+![Alt text](evidencias/5.1-certificadoCA.png)
 
 #### 5.2.2 El realm `cdg` (rol `keycloak_realm`)
 
@@ -520,7 +519,9 @@ Todo se crea por la API de administración de Keycloak (módulos de Ansible):
 | Registro de eventos | Eventos de usuario y de administración activados (con detalle), hacia el registro del sistema; **Wazuh los lee** (sección 7.3) |
 | **MFA** | Política **TOTP** (HMAC-SHA1, 6 dígitos, 30 s) y acción obligatoria `CONFIGURE_TOTP` **por defecto**: cada persona configura su aplicación de autenticación (Google Authenticator, Microsoft Authenticator, etc.) en su primer ingreso y desde ahí se le pide en cada inicio de sesión |
 
-> *Qué mostrar:* en la consola de Keycloak, realm `cdg`: *Realm settings > Security defenses > Brute force detection* (activado, 5 fallos) y *Authentication > Required actions* (*Configure OTP* como acción por defecto); *Realm settings > Events*.
+![Alt text](evidencias/5.1-keycloak-security.png)
+![Alt text](evidencias/5.1-keycloak-authentication.png)
+![Alt text](evidencias/5.1-keycloak-events.png)
 
 #### 5.2.3 Federación con FreeIPA
 
@@ -538,9 +539,8 @@ Keycloak **no guarda contraseñas**: cuando alguien inicia sesión, Keycloak le 
 
 Al terminar el rol verifica que `adm.infra` y `op.soc` **existen en el realm** (los importa FreeIPA al buscarlos) y que cada uno **tiene el rol de su grupo** (`grp-adm-infra` y `grp-op-soc`).
 
-> *Qué mostrar:* *User federation > freeipa* (URL `ldaps://...`, modo *Read only*) y la pestaña *Mappers* con `grupos-ipa-a-roles`; y *Realm roles* con `grp-adm-infra` y `grp-op-soc`.
-
-> *Qué mostrar:* *Users > adm.infra > Role mapping* con `grp-adm-infra` asignado (y lo mismo para `op.soc`).
+![Alt text](evidencias/5.2-keycloak-userfederation.png)
+![Alt text](evidencias/5.2-keycloak-mappers.png)
 
 #### 5.2.4 Clientes OIDC (las aplicaciones que usan el SSO)
 
@@ -557,7 +557,8 @@ Cada cliente se verifica por API al crearlo (que exista, que tenga el mapeador d
 - **Dos cuentas personales** (`santiago.cardozo`, `claudio.lorenzo`) con contraseña inicial temporal y **TOTP obligatorio** en el primer ingreso.
 - **Una cuenta de automatización** (`ansible`) para que los playbooks usen la API. No lleva segundo factor porque el flujo de contraseña de la API de Keycloak no lo admite; su contraseña está en Vault y la cuenta solo se usa desde la estación de Ansible.
 
-> *Qué mostrar:* realm `master` > *Users* (las cuentas personales y `ansible`, sin `kcadmin`), y realm `cdg` > *Clients* (`netbird`, `wazuh-respuesta`).
+![Alt text](evidencias/5.2-keycloak-users.png)
+![Alt text](evidencias/5.2-keycloak-clients.png)
 
 ---
 
@@ -622,7 +623,8 @@ Configuración relevante:
 - **Firewall.** `nb01` es el único host expuesto: 443/TCP y 3478/UDP (sección 4.3).
 - **Verificación.** Al terminar comprueba que el servidor responda por HTTPS con el nombre y la CA de FreeIPA, que el certificado sea el esperado, que ningún contenedor se esté reiniciando y que el proxy deje pasar una llamada gRPC con flujo abierto.
 
-> *Qué mostrar:* en `nb01`, `docker ps` (los tres contenedores, con las imágenes por resumen) y `docker inspect netbird-caddy --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}}'`; y el certificado de `https://vpn.lab.cdg.uy` en el navegador.
+![Alt text](evidencias/6.1-netbirddocker.png)
+![Alt text](evidencias/6.1-netbirdcert.png)
 
 #### 6.1.3 Configuración de la VPN por API, sin pasos manuales (rol `netbird_config`)
 
@@ -653,9 +655,9 @@ Configuramos el script `netbird-reconciliar` el cual lleva a NetBird **al estado
 | `soc-a-wazuh` | `grp-op-soc` | `wazuh` | TCP 443 |
 | `admins-a-ipa` | `grp-adm-infra` | `ipa` | TCP 443 |
 
-> *Qué mostrar:* en el panel de NetBird (`https://vpn.lab.cdg.uy`): *Access Control > Policies* (las cuatro políticas, sin `Default`), *Groups* (`bastion`, `wazuh`, `ipa`, `grp-adm-infra`, `grp-op-soc`) y *Settings > Authentication* (expiración de 8 horas, grupos permitidos).
-
-> *Qué mostrar:* la pantalla de login de NetBird con el único botón «Keycloak» (sin correo y contraseña), y la pantalla de Keycloak pidiendo usuario, contraseña y luego el código TOTP.
+![Alt text](evidencias/6.1-netbirdpolicies.png)
+![Alt text](evidencias/6.1-netbirdgroups.png)
+![Alt text](evidencias/6.1-netbirdsettings.png)
 
 #### 6.1.4 Los servidores se unen a la VPN (rol `netbird_agente`)
 
@@ -665,7 +667,7 @@ Configuramos el script `netbird-reconciliar` el cual lleva a NetBird **al estado
 - En `ipa01` el agente **no toca el DNS** del servidor (`netbird_agente_deshabilitar_dns`): `ipa01` es el DNS interno de la maqueta y no puede cambiar su resolución por la de la VPN.
 - **2 capas de control.** Además de la política de NetBird, el firewall local de cada servidor solo acepta esos puertos desde `100.64.0.0/10` (sección 4.3). La política decide **quién** llega; el firewall asegura que **nadie llegue por otro camino**, por ejemplo por la red de gestión.
 
-> *Qué mostrar:* en el panel de NetBird, *Peers*: `bastion01`, `wazuh01`, `ipa01` (con su grupo y su dirección `100.x.x.x`) y el equipo de una persona; y `netbird status` en un servidor.
+![Alt text](evidencias/6.1-netbirdpeers.png)
 
 #### 6.1.5 Conexión de una persona (desde WSL)
 
@@ -717,9 +719,10 @@ El rol aprovisiona JumpServer por su API:
 - **Verificación al terminar.** El rol inicia sesión *como cada persona* y cuenta las máquinas que ve: debe dar **9** para `adm.infra` y **2** para `op.soc`. Si no, el playbook falla.
 - **Cuenta de emergencia.** `admin` (local de JumpServer) administra el bastión y no se usa en el día a día.
 
-> *Qué mostrar:* dos capturas del *Espacio de trabajo* de JumpServer: una entrando como `adm.infra` (nodos `Infraestructura` y `SOC` con las 9 máquinas) y otra como `op.soc` (solo `wazuh01` y `auto01`). Y la pantalla *Autorización* con las 2
+![Alt text](evidencias/6.2-jumpserver-adminfra.png)
+![Alt text](evidencias/6.2-jumpserver-opsoc.png)
 
-> *Qué mostrar:* una sesión abierta a una máquina desde JumpServer (por la web o con `ssh -p 2222 adm.infra@bastion.lab.cdg.uy`) y el registro de la sesión en *Auditoría*.
+![Alt text](evidencias/6.2-jumpserver-conexion.png)
 
 ### 6.3 Qué ve cada rol
 
@@ -736,8 +739,6 @@ Con la VPN conectada:
 | Archivos (subir y bajar) | Sí | No |
 
 **Cómo se hace efectiva la diferencia.** NetBird entrega a cada dispositivo un *mapa de pares* con solo los que sus políticas permiten: lo que no está en el mapa **no tiene ruta ni túnel**. Y cada servidor aplica su propio firewall (sección 4.3). Sin VPN, ninguna de las interfaces responde.
-
-> *Qué mostrar:* con `adm.infra` conectado, `https://ipa01.lab.cdg.uy` abre y `https://wazuh01.lab.cdg.uy` no responde; con `op.soc` conectado, al revés. Una captura de cada caso (o de `curl -k -m 5 https://<ip>` con `netbird status`).
 
 ### 6.4 Acceso por SSH de las personas y de la automatización
 
@@ -772,7 +773,7 @@ Qué llega al SIEM desde cada máquina (todo por el agente): el **journal** del 
 6. Despliega los **decodificadores**, las **reglas** y las **respuestas activas** propias (secciones 7.4 y 7.5) y los **valida con `wazuh-analysisd -t` antes de reiniciar el manager**. Si la validación falla, se restaura el archivo anterior y el manager no se reinicia.
 7. Al final verifica que los servicios estén activos y escuchando (1514 y 1515), que el indexador esté sano, que la API entregue un token y que el dashboard responda.
 
-> *Qué mostrar:* en el dashboard, *Agents* con los 8 agentes *Active* (y sus grupos); o `/var/ossec/bin/agent_control -l` en `wazuh01`.
+![Alt text](evidencias/7.2-wazuhagents.png)
 
 ### 7.3 Agentes (rol `wazuh_agent`)
 
@@ -809,7 +810,7 @@ Wazuh trae reglas genéricas; para **Keycloak** y **Kerberos** no trae decodific
 
 Las 4 reglas de `sudo` son **mutuamente excluyentes** a propósito, ya que Wazuh no garantiza el orden entre reglas hermanas, por lo que ninguna línea de `sudo` puede coincidir con 2 de ellas.
 
-> *Qué mostrar:* en el dashboard, *Management > Rules*, filtrando por el archivo `cdg_rules.xml` (o buscando `100400`), y `/var/ossec/bin/wazuh-analysisd -t` sin errores.
+![Alt text](evidencias/7.4-wazuh-cdgrules.png)
 
 ### 7.5 Casos de uso y respuestas activas
 
@@ -834,9 +835,8 @@ Los scripts validan lo que reciben (usuario con formato válido, duración acota
 
 > *Qué mostrar:* la alerta de la regla `100400` en el dashboard (*Threat Hunting > Events*, filtro `rule.id: 100400`), con los eventos de fallo de `sshd`/Keycloak/Kerberos que la originaron y el origen.
 
-> *Qué mostrar:* la alerta `100420`, `cat /var/ossec/logs/active-responses.log` en `kc01` y `sudo nft list set inet cdg_bloqueo bloqueados` con la IP bloqueada y su tiempo restante.
-
-> *Qué mostrar:* la alerta `100410` (ingreso de `adm.infra` en la franja prohibida, con la franja cambiada para la prueba), el registro `active-responses.log` de `wazuh01` con `keycloak-cerrar-sesiones` y `netbird-cerrar-sesiones`, y el dispositivo desaparecido de *Peers* en NetBird.
+![Alt text](evidencias/7.5-wazuh-respuesta100420.png)
+![Alt text](evidencias/7.5-wazuh-respuesta100410.png)
 
 ### 7.6 Acceso al panel de Wazuh con cuentas nominadas (rol `wazuh_ldap`, playbook 13)
 
@@ -847,8 +847,6 @@ El panel no se usa con la cuenta `admin` genérica: el **indexador** valida usua
 - La cuenta interna `admin` **no se toca**: queda como acceso de emergencia.
 - **Autoverificación y marcha atrás.** Al terminar, el rol prueba que `op.soc` entra y que `adm.infra` **no** entra (y que sigue entrando `admin`). Si algo falla, restaura el `config.yml` original de seguridad del indexador, porque el indexador no puede quedar sin acceso.
 - Solo se llega con la VPN conectada como `op.soc` (sección 6.3).
-
-> *Qué mostrar:* el panel de Wazuh abierto como `op.soc` (el usuario aparece arriba a la derecha) y el rechazo al intentar con `adm.infra`; o la salida de verificación del playbook 13.
 
 ---
 
@@ -891,9 +889,8 @@ Dentro de cada nivel se ordena por EPSS y por CVSS. El resultado **accionable po
 - **Salida** (en `/var/lib/vuln-prioridad/reportes/<fecha>/`): `reporte-wazuh.json/.csv` (los hallazgos tal como los entrega Wazuh), `ranking.csv/.json` (todos los CVE ordenados), `resumen.md` (legible) y `resumen-compacto.json` (lo que se manda a n8n).
 - **Comandos útiles:** `vuln-prioridad exportar`, `priorizar`, `cve <CVE-ID>` (detalle de uno), `semanal` (todo junto, lo que corre el temporizador), `notificar` y `probar-n8n`.
 
-> *Qué mostrar:* la salida de `sudo -u vulnprio vuln-prioridad priorizar` (tabla con PRIORIDAD, CVE, KEV, EPSS, CVSS, HOSTS) y el bloque de acciones por máquina; o el `resumen.md` generado.
-
-> *Qué mostrar:* `systemctl list-timers vuln-prioridad.timer` y `systemctl cat vuln-prioridad.service` en `wazuh01`.
+![Alt text](evidencias/8.2-vulnprio.png)
+![Alt text](evidencias/8.2-vulnpriotimer.png)
 
 ### 8.3 n8n y Ollama (`auto01`, rol `auto_ia`, playbook 11)
 
@@ -923,9 +920,10 @@ Webhook (POST, con token) ─► Preparar ─► ¿es una prueba? ─ sí ─►
 
 El correo incluye: totales por prioridad, el resumen de la IA (si pasó la revisión), la tabla de **lo más crítico** (los 10 CVE de mayor prioridad) y **una acción por equipo** (el paquete que más pesa en cada uno y el comando para resolverlo).
 
-> *Qué mostrar:* en `auto01`, `docker ps` (n8n y ollama), `docker exec ollama ollama list` (el modelo) y el flujo «Reporte de vulnerabilidades» publicado en la interfaz de n8n (`http://10.10.10.32:5678`).
+![Alt text](evidencias/8.3-auto01-docker.png)
+![Alt text](evidencias/8.3-auto01-workflow.png)
 
-> *Qué mostrar:* el correo «Vulnerabilidades priorizadas (fecha): N críticas, M altas», con el resumen de la IA, la tabla de lo más crítico y las acciones por máquina.
+![Alt text](evidencias/8.3-auto01-mail.png)
 
 > *Qué mostrar:* *Executions* en n8n con la ejecución correcta, o el flujo con los nodos en verde.
 
@@ -935,18 +933,18 @@ El correo incluye: totales por prioridad, el resumen de la IA (si pasó la revis
 
 Lista de problemas enfrentados y como los solucionamos, o descartamos:
 
-Desarrollar
+Bla Bla BLa
 
 ---
 
-## 10. Conclusiones
+## 11. Conclusiones
 
-Desarrollar
+Bla Bla Bla
 
 ---
 
-## 11. Uso de IA
+## 12. Uso de AI
 
-Desarrollar
+Bla Bla Bla
 
 ---
