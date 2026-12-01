@@ -14,7 +14,7 @@ En el presente repositorio se expone la solucion de una infraestructura endureci
 6. [Acceso administrativo seguro (VPN y bastión)](#6-acceso-administrativo-seguro-vpn-y-bastión)
 7. [Monitoreo, detección y respuesta (Wazuh)](#7-monitoreo-detección-y-respuesta-wazuh)
 8. [Gestión de vulnerabilidades (reporte priorizado, n8n y Ollama)](#8-gestión-de-vulnerabilidades-reporte-priorizado-n8n-y-ollama)
-9. [Problemas encontrados](#9-problemas-encontrados)
+9. [Problemas enfrentados](#9-problemas-enfrentados)
 10. [Conclusiones](#10-conclusiones)
 11. [Uso de IA](#11-uso-de-ia)
 12. [Referencias](#12-referencias)
@@ -65,7 +65,6 @@ Decisiones de diseño que atraviesan todo el documento:
 
 - **Segmentación.** El SOC (`wazuh01`, `auto01`), las aplicaciones de identidad (`ipa01`, `kc01`) y la DMZ (`nb01`, `dns01`)
   están en zonas distintas. Lo único que se expone hacia afuera está en la DMZ.
-**Confirmar, dado a que SSO (keycloak) puede ser accedido desde interne tambien**.
 - **La identidad viaja por la red de gestión**, no por la zona de servicio. Cada máquina ya tiene una pata en gestión, y así no
   hay rutas asimétricas: `rp_filter` queda en 1 (modo estricto) en todas.
 - **Resolución de nombres en tres saltos**, el cliente consulta a `ipa01` (autoritativo de `lab.cdg.uy`,
@@ -348,6 +347,11 @@ El router no usa estos roles. Su configuración es manual y está documentada en
 
 ![Alt text](evidencias/4.11-vanila.png)
 ![Alt text](evidencias/4.11-hardenizada.png)
+
+En Wazuh, el escaneo de SCA con la política CIS Debian 12 pasó de 44% a 51% después de endurecer.
+
+![Alt text](evidencias/4.11-sca-vainilla.png)
+![Alt text](evidencias/4.11-sca-endurecida.png)
 
 ---
 ## 5. Gestión de identidad y acceso (FreeIPA y Keycloak)
@@ -799,7 +803,7 @@ Wazuh trae reglas genéricas; para **Keycloak** y **Kerberos** no trae decodific
 | 100202 | 5 | Kerberos: fallo de preautenticación (contraseña incorrecta) |
 | 100203 | 8 | Kerberos: **cuenta bloqueada** (`CLIENT_LOCKED_OUT`) |
 | 100300 | 3 | nftables: paquete descartado por el firewall local (prefijo `nft-`), con origen, destino y puerto |
-| **100400** | **10** | **Caso de uso 1**: ataque de credenciales entre servicios (ver abajo) |
+| **100400** | **10** | **Caso de uso 1**: fuerza bruta contra Kerberos (ver abajo) |
 | **100410** | **9** | **Caso de uso 2**: ingreso de una cuenta administrativa en la franja prohibida |
 | 100411 | 9 | Igual, pero en fin de semana (opcional: `wazuh_horario_fin_de_semana`) |
 | **100420** | **10** | Fuerza bruta contra Keycloak: dispara el **bloqueo automático** |
@@ -815,13 +819,13 @@ Las 4 reglas de `sudo` son **mutuamente excluyentes** a propósito, ya que Wazuh
 
 ### 7.5 Casos de uso y respuestas activas
 
-#### Caso de uso 1 — Ataque de credenciales entre servicios (regla 100400, nivel 10)
+#### Caso de uso 1 — Fuerza bruta contra Kerberos (regla 100400, nivel 10)
 
-Una persona que prueba contraseñas contra la maqueta rara vez lo hace en un solo servicio. La regla **suma los fallos de autenticación de `sshd` (en cualquier máquina), Keycloak y el KDC de Kerberos** que vienen de **la misma dirección de origen**: 5 o más en menos de 2 minutos (`wazuh_fb_cruzada_intentos` y `wazuh_fb_cruzada_ventana`). La correlación de Wazuh es global, así que un atacante que va probando una máquina tras otra no se reparte entre contadores. Técnica de MITRE ATT&CK: **T1110** (fuerza bruta).
+Detecta a quien prueba contraseñas contra Kerberos. La regla cuenta los **fallos de preautenticación del KDC** (la regla 100202, contraseña incorrecta) que vienen de **la misma dirección de origen**: 5 o más en menos de 2 minutos (`wazuh_fb_cruzada_intentos` y `wazuh_fb_cruzada_ventana`). La correlación de Wazuh es global, así que cuenta los intentos aunque cambien de cuenta. Técnica de MITRE ATT&CK: **T1110** (fuerza bruta).
 
 #### Caso de uso 2 — Cuenta administrativa en horario prohibido (regla 100410, nivel 9)
 
-Detecta el ingreso **exitoso** de una cuenta administrativa (`adm.infra`, `santiago.cardozo`, `claudio.lorenzo`) entre las **00:00 y las 07:00** (hora de `wazuh01`), tanto en Keycloak (la VPN) como por Kerberos y por SSH, porque el usuario viene en el mismo campo en las 3 fuentes. Franja, cuentas y fin de semana son variables (`wazuh_horario_*`). Técnica: **T1078** (cuentas válidas).
+Detecta el ingreso **exitoso** de una cuenta administrativa (`adm.infra`) entre las **22:00 y las 07:00** (hora de `wazuh01`), tanto en Keycloak (la VPN) como por Kerberos y por SSH, porque el usuario viene en el mismo campo en las 3 fuentes. Franja, cuentas y fin de semana son variables (`wazuh_horario_*`). Técnica: **T1078** (cuentas válidas).
 
 #### Respuestas activas (propias, con scripts nuestros)
 
