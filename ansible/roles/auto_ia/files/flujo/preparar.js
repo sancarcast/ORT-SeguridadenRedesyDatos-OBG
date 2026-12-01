@@ -75,8 +75,10 @@ if (datos.top.length === 0) {
 }
 
 const pct = (v) => (v === null ? 'sin dato' : (v * 100).toFixed(1) + '%');
+// Ransomware solo se nombra si el catálogo KEV lo confirma para algún CVE de la lista
+const conRansomware = datos.top.filter((t) => t.ransomware).map((t) => t.cve);
 const lineasTop = datos.top.map((t, i) =>
-  `${i + 1}. ${t.cve} | ${t.prioridad} | ransomware: ${t.ransomware ? 'sí' : 'no'} | en KEV: ${t.kev ? 'sí' : 'no'} | ` +
+  `${i + 1}. ${t.cve} | ${t.prioridad} | ${t.ransomware ? 'usado en campañas de ransomware (confirmado) | ' : ''}en KEV: ${t.kev ? 'sí' : 'no'} | ` +
   `EPSS ${pct(t.epss)} | CVSS ${t.cvss === null ? 'sin dato' : t.cvss.toFixed(1)} | ` +
   `equipos: ${t.hosts.join(', ')} | paquetes: ${t.paquetes.join(', ')}`);
 const lineasHosts = datos.acciones.map((a) =>
@@ -88,8 +90,11 @@ const sistema =
   'semanal de vulnerabilidades para el equipo de infraestructura. ' +
   'Usa únicamente los datos que se te entregan: no inventes CVE, equipos, paquetes ni cifras, y no agregues información externa. ' +
   'Escribe exactamente dos párrafos cortos, sin listas, sin títulos y sin formato markdown. ' +
-  'Primer párrafo: la situación general y por qué importa (menciona los CVE de prioridad P1 si los hay y si alguno se usa en ' +
-  'campañas de ransomware). ' +
+  'Primer párrafo: la situación general y por qué importa (menciona los CVE de prioridad P1 si los hay: están en el catálogo KEV ' +
+  'de CISA, es decir, con explotación activa confirmada). ' +
+  (conRansomware.length
+    ? `Los CVE ${conRansomware.join(', ')} figuran además como usados en campañas de ransomware: dilo solo de esos. `
+    : '') +
   'Segundo párrafo: qué conviene hacer primero, nombrando equipos y paquetes concretos de los datos. ' +
   'Máximo 130 palabras en total.';
 

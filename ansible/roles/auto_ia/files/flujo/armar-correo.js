@@ -44,6 +44,9 @@ function revisar(t) {
   const permitidos = new Set(datos.top.map((x) => x.cve));
   const ajenos = [...new Set((t.toUpperCase().match(/CVE-\d{4}-\d{4,7}/g) || []).filter((c) => !permitidos.has(c)))];
   if (ajenos.length) return 'menciona CVE que no están en el reporte (' + ajenos.join(', ') + ')';
+  if (/ransomware/i.test(t) && !datos.top.some((x) => x.ransomware)) {
+    return 'habla de ransomware y ningún CVE del reporte figura como usado en campañas de ransomware';
+  }
   const conocidas = fichas(prep.prompt);
   const nuevas = [...fichas(t)].filter((x) => !conocidas.has(x));
   if (nuevas.length) return 'menciona equipos o paquetes que no están en el reporte (' + nuevas.join(', ') + ')';
@@ -76,7 +79,7 @@ const lineas = [
   `Vulnerabilidades priorizadas (${datos.fecha})`,
   '',
   `Hallazgos de Wazuh: ${datos.hallazgos} en ${datos.hosts} equipos, con ${datos.cves} CVE distintos.`,
-  `P1 (KEV o ransomware): ${pp.P1} · P2 (EPSS alto): ${pp.P2} · P3: ${pp.P3} · P4: ${pp.P4}`,
+  `P1 (en KEV, explotación activa): ${pp.P1} · P2 (EPSS alto): ${pp.P2} · P3: ${pp.P3} · P4: ${pp.P4}`,
   '',
 ];
 if (iaUsada) lineas.push('RESUMEN', texto, '');
@@ -92,6 +95,13 @@ for (const a of datos.acciones) {
 lineas.push('', nota);
 if (datos.fuentes) lineas.push(`Fuentes: ${datos.fuentes}.`);
 if (datos.carpeta) lineas.push(`Reporte completo en wazuh01: ${datos.carpeta} (ranking.csv con todos los CVE y resumen.md).`);
+const criterios = [
+  'P1: el CVE está en el catálogo KEV de CISA (explotación activa); primero los que además se usan en ransomware.',
+  'P2: EPSS mayor o igual a 10%.',
+  'P3: EPSS mayor o igual a 1%, o CVSS mayor o igual a 7.',
+  'P4: el resto.',
+];
+lineas.push('', 'CÓMO SE PRIORIZÓ', ...criterios);
 const textoCorreo = lineas.join('\n') + '\n';
 
 const color = { P1: '#b71c1c', P2: '#e65100', P3: '#f9a825', P4: '#607d8b' };
@@ -112,7 +122,7 @@ const html =
   '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222;max-width:900px">' +
   `<h2 style="margin:0 0 8px">Vulnerabilidades priorizadas (${esc(datos.fecha)})</h2>` +
   `<p>Hallazgos de Wazuh: <b>${datos.hallazgos}</b> en <b>${datos.hosts}</b> equipos, con <b>${datos.cves}</b> CVE distintos.<br>` +
-  `P1 (KEV o ransomware): <b>${pp.P1}</b> · P2 (EPSS alto): <b>${pp.P2}</b> · P3: <b>${pp.P3}</b> · P4: <b>${pp.P4}</b></p>` +
+  `P1 (en KEV, explotación activa): <b>${pp.P1}</b> · P2 (EPSS alto): <b>${pp.P2}</b> · P3: <b>${pp.P3}</b> · P4: <b>${pp.P4}</b></p>` +
   (iaUsada ? `<h3 style="margin:14px 0 4px">Resumen</h3>${esc(texto).split(/\n{2,}/).map((p) => `<p style="margin:0 0 8px">${p.replace(/\n/g, '<br>')}</p>`).join('')}` : '') +
   '<h3 style="margin:14px 0 4px">Lo más crítico</h3>' +
   '<table style="border-collapse:collapse;font-size:13px"><tr style="background:#eceff1">' +
@@ -122,7 +132,10 @@ const html =
   `<p style="color:#555;font-size:12px;margin-top:16px">${esc(nota)}` +
   (datos.fuentes ? ` Fuentes: ${esc(datos.fuentes)}.` : '') +
   (datos.carpeta ? `<br>Reporte completo en wazuh01: <code>${esc(datos.carpeta)}</code> (ranking.csv con todos los CVE y resumen.md).` : '') +
-  '</p></div>';
+  '</p>' +
+  '<h3 style="margin:14px 0 4px">Cómo se priorizó</h3>' +
+  `<ul style="margin:0;font-size:13px">${criterios.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` +
+  '</div>';
 
 return [{
   json: {
